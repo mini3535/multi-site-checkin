@@ -46,7 +46,7 @@ trap 'rm -rf -- "$staging_dir"' 0
 trap 'exit 1' HUP INT TERM
 
 download_root=https://raw.githubusercontent.com/mini3535/multi-site-checkin/main
-deployment_files='compose.yaml Caddyfile seccomp_profile.json setup.sh uninstall.sh .env.example README.md PLATFORMS.md docs/OPERATIONS.md browser-extension/README.md browser-extension/PRIVACY.md LICENSE THIRD_PARTY_NOTICES.md LICENSES/Apache-2.0.txt LICENSES/workbuddy-signin-MIT.txt'
+deployment_files='compose.yaml Caddyfile seccomp_profile.json setup.sh manage.sh uninstall.sh .env.example README.md PLATFORMS.md docs/OPERATIONS.md browser-extension/README.md browser-extension/PRIVACY.md LICENSE THIRD_PARTY_NOTICES.md LICENSES/Apache-2.0.txt LICENSES/workbuddy-signin-MIT.txt'
 if [ "$uninstall" = true ]; then
     # Keep the original deployment configuration so custom resources are removed.
     deployment_files=uninstall.sh
@@ -67,6 +67,7 @@ done
 for file in $deployment_files; do
     mkdir -p -- "$(dirname -- "$file")"
     chmod 644 "$staging_dir/$file"
+    if [ "$file" = manage.sh ]; then chmod 755 "$staging_dir/$file"; fi
     mv -f -- "$staging_dir/$file" "$file"
 done
 

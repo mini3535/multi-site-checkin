@@ -24,3 +24,4 @@ storage-state.json
 **/*-session.json
 **/session.json
 **/storage-state.json
+.shortcut-path

@@ -53,6 +53,9 @@
 <section class="form-section guide-section" id="updates" aria-labelledby="updates-title">
   <div class="form-section-description"><span class="step-number">05</span><h2 id="updates-title">更新与常见问题</h2><p>更新助手可在网页操作。<br>更新扩展在电脑 Chrome 操作。</p></div>
   <div class="form-section-fields">
+    <h3>下次打开助手：服务器终端输入 q</h3>
+    <pre class="code-input connection-command">q</pre>
+    <p>新版部署完成后会自动安装快捷命令。在服务器任意目录输入 <code>q</code>，即可显示网页地址和管理菜单；用自己电脑浏览器打开显示的链接。菜单也能启动已停止的服务、查看状态与日志，输入 <code>0</code> 退出后后台签到继续运行。若 <code>q</code> 被占用，安装器会提示使用 <code>qd</code>；旧版先按下方完整更新流程安装一次。已有 SSH 私有访问仍需先连接原隧道。</p>
     <h3>日常更新：在网页点击即可</h3>
     <ol><li>登录签到助手。官方镜像发布完成后，系统每小时检查一次新版本，发现新版会在页面顶部提醒；也可随时打开「系统更新」点击「检查更新」。</li><li>看到新版本后点击「立即更新」，核对提示并确认。系统会下载新版、检查运行环境，暂停新操作并等待当前任务结束，再备份数据并重启。</li><li>保持更新页面打开，等待状态恢复。重启期间网页可能短暂断开，无需重复点击更新或重新安装。</li><li>看到「更新完成」后，点击「刷新使用新版」或刷新网页；页脚「构建版本」可用于核对实际运行版本。</li></ol>
     <p>日常网页更新会保留任务、密码、账号会话与原访问方式。启动失败时会尝试自动恢复旧版本和数据库，结果显示在「系统更新」页面。</p>

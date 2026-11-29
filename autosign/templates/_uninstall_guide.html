@@ -1,7 +1,7 @@
 <section class="form-section guide-section" id="uninstall" aria-labelledby="uninstall-title">
   <div class="form-section-description"><span class="step-number">06</span><h2 id="uninstall-title">卸载与清理</h2><p>在服务器的交互终端操作。<br>先核对原安装目录，再确认删除。</p></div>
   <div class="form-section-fields">
-    <p>只想暂时停用，请选择保留数据的卸载；确定不再使用时，再彻底卸载。下面的入口会先获取最新版卸载器，旧服务器也可以使用，无需先升级镜像或重装服务。</p>
+    <p>只想暂时停用，请选择保留数据的卸载；确定不再使用时，再彻底卸载。下面的入口会先获取最新版卸载器，旧服务器也可以使用，无需先升级镜像或重装服务。两种卸载都会移除指向当前安装目录的 <code>q</code> 或 <code>qd</code> 快捷命令，其他命令保留。</p>
     <div class="flash flash-warning"><strong>彻底卸载会永久删除项目数据和整个安装目录。</strong>包括任务、执行记录、密码、网站会话、HTTPS 证书、隧道身份、源码、.env 和目录内备份；同时清理未被其他容器使用的项目镜像。需要的备份请先移到安装目录外。</div>
     <details class="form-details" open><summary>1. 获取最新版卸载器并彻底卸载</summary><div class="details-content">
       <p>将下面的目录替换为自己的原安装目录。在服务器终端执行，核对脚本显示的“卸载目录”和删除范围后，输入大写 <code>DELETE</code> 确认；其他输入取消。</p>

@@ -44,8 +44,11 @@ def purge(directory):
 
 def prepare(directory):
     directory.mkdir()
-    for name in ("uninstall.sh", "setup.sh"):
+    for name in ("uninstall.sh", "setup.sh", "manage.sh"):
         shutil.copy2(ROOT / name, directory / name)
+    shortcut = directory.parent / "q"
+    shortcut.symlink_to(directory / "manage.sh")
+    (directory / ".shortcut-path").write_text(str(shortcut) + "\n")
     (directory / "compose.yaml").write_text(json.dumps({
         "name": "autosign",
         "services": {
@@ -88,15 +91,20 @@ def main():
             result = subprocess.run(["sh", str(directory / "uninstall.sh")],
                                     capture_output=True, text=True, timeout=60)
             assert result.returncode == 0, result.stdout + result.stderr
+            assert not (directory.parent / "q").is_symlink()
             assert (directory / ".env").exists()
             docker("volume", "inspect", "autosign_data")
             docker("volume", "inspect", "autosign_tailscale_data")
             docker("image", "inspect", APP)
+            shortcut = directory.parent / "q"
+            shortcut.symlink_to(directory / "manage.sh")
+            (directory / ".shortcut-path").write_text(str(shortcut) + "\n")
             docker("compose", "-f", str(directory / "compose.yaml"), "create", "--pull", "never")
             docker("create", "--name", SHARED, PROXY)
             stdout = purge(directory)
             assert "保留共享镜像" in stdout, stdout
             assert not directory.exists()
+            assert not shortcut.is_symlink()
             for tag in (APP, OLD):
                 assert docker("image", "inspect", tag, check=False).returncode != 0
             docker("container", "inspect", SHARED)

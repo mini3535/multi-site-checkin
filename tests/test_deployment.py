@@ -65,6 +65,9 @@ elif "deployment.py" in args and "verify-tunnel" in args:
     sys.exit(1 if os.environ.get("FAIL_PHASE") == "tunnel-health" else 0)
 elif "deployment.py" in args and "summary" in args:
     print("网页链接：http://localhost:8080/login\n初始登录密码：test-config-only")
+elif "exec" in args and "access_url" in " ".join(args):
+    if os.environ.get("FAIL_PHASE") == "address": sys.exit(1)
+    print("网页链接：https://autosign.fixture.ts.net/login")
 elif "run" in args and "chromium.launch" in " ".join(args):
     sys.exit(1 if os.environ.get("FAIL_PHASE") == "sandbox" else 0)
 elif "up" in args:
@@ -82,7 +85,7 @@ class DeploymentTests(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.log = self.root / "calls.jsonl"
-        for name in ("setup.sh", "install.sh", "uninstall.sh", "compose.yaml", "compose.build.yaml", "Dockerfile"):
+        for name in ("setup.sh", "manage.sh", "install.sh", "uninstall.sh", "compose.yaml", "compose.build.yaml", "Dockerfile"):
             shutil.copy2(ROOT / name, self.project / name)
         docker = self.bin / "docker"
         docker.write_text("#!" + sys.executable + "\n" + DOCKER)
@@ -91,6 +94,7 @@ class DeploymentTests(unittest.TestCase):
             **os.environ,
             "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
             "CALL_LOG": str(self.log), "COMPOSE_VERSION": "2.24.0", "FAIL_PHASE": "", "SOURCE": str(ROOT),
+            "AUTOSIGN_SHORTCUT_DIR": str(self.bin),
         }
 
     def run_setup(self, *args, **env):
@@ -137,6 +141,79 @@ class DeploymentTests(unittest.TestCase):
                     self.assertNotIn("--no-build", call)
                     self.assertNotIn("--build", call)
                 self.assertEqual(call[call.index("--pull") + 1], "never")
+
+    def test_shortcut_opens_from_another_directory_without_mutating_services(self):
+        installed = self.run_setup("--loaded")
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        shortcut = self.bin / "q"
+        self.assertTrue(shortcut.is_symlink())
+        self.log.unlink()
+        result = subprocess.run([str(shortcut)], cwd=self.root, env=self.env,
+                                input="", capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("网页链接：https://autosign.fixture.ts.net/login", result.stdout)
+        self.assertNotIn("test-config-only", result.stdout)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertIn("exec", self.calls()[0])
+        self.assertIn("compose.yaml", self.calls()[0])
+
+    def test_shortcut_collision_uses_qd_without_overwriting_q(self):
+        existing = self.bin / "q"
+        existing.write_text("another command")
+        result = self.run_setup("--loaded")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(existing.read_text(), "another command")
+        self.assertEqual((self.bin / "qd").resolve(), (self.project / "manage.sh").resolve())
+        again = self.run_setup("--loaded")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(existing.read_text(), "another command")
+        self.assertIn("输入 qd", again.stdout)
+
+    def test_shortcut_registration_failure_does_not_fail_deployment(self):
+        for name in ("q", "qd"):
+            (self.bin / name).write_text("unrelated")
+        result = self.run_setup("--loaded")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("未覆盖", result.stderr)
+        self.assertFalse((self.project / ".shortcut-path").exists())
+        for name in ("q", "qd"):
+            self.assertEqual((self.bin / name).read_text(), "unrelated")
+
+    def test_menu_exit_and_status_never_start_update_or_stop_services(self):
+        self.assertEqual(self.run_setup("--loaded").returncode, 0)
+        self.log.unlink()
+        result = self.run_interactive([str(self.bin / "q")], "3\n0\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("退出（后台签到继续运行）", result.stdout)
+        self.assertTrue(any("ps" in call for call in self.calls()))
+        self.assertFalse(any(any(action in call for action in ("start", "up", "pull", "stop", "down")) for call in self.calls()))
+
+    def test_shortcut_start_restarts_existing_services_without_upgrading(self):
+        self.assertEqual(self.run_setup("--loaded").returncode, 0)
+        self.log.unlink()
+        result = subprocess.run([str(self.bin / "q"), "start"], cwd=self.root, env=self.env,
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any("start" in call for call in self.calls()))
+        self.assertFalse(any("pull" in call or "up" in call for call in self.calls()))
+
+    def test_shortcut_uninstall_removes_only_the_recorded_deployment_link(self):
+        self.assertEqual(self.run_setup("--loaded").returncode, 0)
+        other = self.bin / "qd"
+        other.symlink_to(self.root / "another-install" / "manage.sh")
+        result = self.run_setup("--uninstall")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.bin / "q").is_symlink())
+        self.assertTrue(other.is_symlink())
+        self.assertFalse((self.project / ".shortcut-path").exists())
+        self.assertTrue((self.project / ".env").exists())
+
+    def test_purge_removes_shortcut_as_well_as_installation(self):
+        self.assertEqual(self.run_setup("--loaded").returncode, 0)
+        result = self.run_interactive(["sh", str(self.project / "uninstall.sh"), "--purge"], "DELETE\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.project.exists())
+        self.assertFalse((self.bin / "q").is_symlink())
 
     def test_pull_failure_does_not_build_write_config_or_start(self):
         result = self.run_setup(FAIL_PHASE="pull")

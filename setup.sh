@@ -224,5 +224,8 @@ if grep -q '^AUTOSIGN_ACCESS_MODE=tunnel$' .env; then
     compose exec -T app python deployment.py verify-tunnel < .env
 fi
 compose exec -T app python deployment.py summary --config-stdin < .env
+if [ -f ./manage.sh ]; then
+    sh ./manage.sh --install-shortcut || printf '%s\n' '服务已部署，快捷命令未安装。可在原安装目录运行 sh manage.sh，或排除权限/命令冲突后重新安装快捷命令。' >&2
+fi
 printf '%s\n' '卸载服务（保留数据）：sh setup.sh --uninstall' \
     '彻底卸载（删除数据、项目镜像和安装目录，需确认）：sh setup.sh --uninstall --purge'

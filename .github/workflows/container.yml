@@ -35,6 +35,7 @@ jobs:
         run: |
           sh -n install.sh
           sh -n setup.sh
+          sh -n manage.sh
           sh -n uninstall.sh
           docker compose --profile tunnel config --quiet
       - name: Verify complete uninstall on isolated Docker fixtures
@@ -83,6 +84,8 @@ jobs:
       - name: Test actual image, Chromium sandbox and service health
         run: |
           sh setup.sh --loaded
+          sh manage.sh address > /tmp/autosign-address.txt
+          grep -Fx '网页链接：http://localhost:8080/login' /tmp/autosign-address.txt
           docker compose run --rm --no-deps --pull never -T app \
             python -m unittest discover -s tests -q
           curl --fail --silent --show-error --max-time 15 http://127.0.0.1:8080/healthz

@@ -10,6 +10,19 @@ fail() {
     exit 1
 }
 
+remove_shortcuts() {
+    recorded_shortcut=
+    if [ -f .shortcut-path ]; then IFS= read -r recorded_shortcut < .shortcut-path || true; fi
+    for shortcut in "$recorded_shortcut" /usr/local/bin/q /usr/local/bin/qd "${HOME:-/nonexistent}/.local/bin/q" "${HOME:-/nonexistent}/.local/bin/qd"; do
+        [ -n "$shortcut" ] || continue
+        # Only remove this installation's symlink, never another command/file.
+        if [ -L "$shortcut" ] && [ "$(readlink "$shortcut")" = "$script_dir/manage.sh" ]; then
+            rm -- "$shortcut" || fail '快捷命令清理失败，安装目录已保留；请检查权限后重试。'
+        fi
+    done
+    rm -f .shortcut-path || fail '快捷命令记录清理失败，请检查权限后重试。'
+}
+
 purge=false
 case "${1:-}" in
     '') [ "$#" -eq 0 ] || fail '未知参数，请运行 sh uninstall.sh --help。' ;;
@@ -85,6 +98,7 @@ if [ "$purge" = true ]; then
         fi
         docker image rm "$image" || fail '镜像清理未完成；安装目录已保留，请检查错误后重试。'
     done
+    remove_shortcuts
     # find does not follow symlinks or traverse another filesystem.
     cd -- "$(dirname -- "$script_dir")"
     find "$script_dir" -xdev -depth -delete || fail '安装目录清理未完成，请检查上方文件权限或挂载错误。'
@@ -98,7 +112,8 @@ else
     if ! docker compose -f compose.yaml --profile web --profile tunnel down; then
         fail '卸载未完成。请检查上方错误；配置和数据卷保留。'
     fi
-    printf '%s\n' '卸载完成：本项目容器和网络已移除，.env、任务、密码、会话及证书数据保留。' \
+    remove_shortcuts
+    printf '%s\n' '卸载完成：本项目容器、网络和快捷命令已移除，.env、任务、密码、会话及证书数据保留。' \
         '重新运行 sh setup.sh 可使用原数据部署；请保留 .env 中的数据密钥。'
 fi
 printf '%s\n' '未修改其他项目、外部反代、DNS 或防火墙。'
