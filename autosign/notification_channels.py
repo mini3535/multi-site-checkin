@@ -72,7 +72,8 @@ def channel_config(provider, values, previous=None):
 
 def deliver_channel(provider, config, payload, transport=None):
     config = channel_config(provider, config)
-    label = {'error': '签到异常', 'balance': '余额变化', 'success': '签到成功', 'test': '测试通知'}.get(payload.get('kind'), '签到提醒')
+    label = {'error': '签到异常', 'balance': '额度变化', 'success': '每日签到结果', 'test': '测试通知',
+             'update': '系统更新结果', 'update_available': '发现新版本'}.get(payload.get('kind'), '签到提醒')
     title = '签到助手 · ' + label
     text = str(payload.get('task_name', ''))[:80] + '\n' + str(payload.get('message', ''))[:1200]
     if provider == 'pushplus':

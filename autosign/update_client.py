@@ -12,11 +12,11 @@ def maintenance(directory=None):
     return (Path(directory or os.environ.get("AUTOSIGN_UPDATE_DIR", CONTROL_DIR)) / "maintenance").exists()
 
 
-def call(action, revision="", directory=None):
+def call(action, revision="", directory=None, timeout=None):
     directory = directory or os.environ.get("AUTOSIGN_UPDATE_DIR", CONTROL_DIR)
     try:
         with socket.socket(socket.AF_UNIX) as connection:
-            connection.settimeout(300 if action == "cleanup" else 55)
+            connection.settimeout(timeout if timeout is not None else 300 if action == "cleanup" else 55)
             connection.connect(str(Path(directory) / "control.sock"))
             connection.sendall(json.dumps({"action": action, "revision": revision}).encode() + b"\n")
             with connection.makefile("rb") as stream:

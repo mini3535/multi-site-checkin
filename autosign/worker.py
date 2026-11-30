@@ -4,7 +4,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .executors import execute
-from .update_client import maintenance
+from .update_client import call, maintenance
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +20,8 @@ class Worker:
         self.pending = set()
         self.last_tick = 0
         self.notice_thread = threading.Thread(target=self.notify_loop, name='autosign-notices', daemon=True)
+        self.next_notice_cleanup = time.monotonic() + 3600
+        self.next_update_notice = 0
 
     def start(self):
         self.store.recover_runs()
@@ -32,7 +34,7 @@ class Worker:
     def stop(self):
         self.stop_event.set()
         self.thread.join(timeout=5)
-        self.notice_thread.join(timeout=14)
+        self.notice_thread.join(timeout=17)
         self.pool.shutdown(wait=True, cancel_futures=False)
 
     def execute(self, run, task):
@@ -44,17 +46,28 @@ class Worker:
         self.store.finish(run["id"], result, task_snapshot=task)
 
     def notify_loop(self):
-        next_cleanup = time.monotonic() + 3600
         while not self.stop_event.wait(3):
             try:
-                if not maintenance():
-                    if time.monotonic() >= next_cleanup:
-                        with self.store.connect() as db:
-                            self.store.activity.expire(db)
-                        next_cleanup = time.monotonic() + 3600
-                    self.store.activity.send_next()
+                self.notify_tick()
             except Exception:
                 logger.error('Could not process the notification inbox.')
+
+    def notify_tick(self):
+        if maintenance():
+            return
+        now = time.monotonic()
+        if now >= self.next_update_notice:
+            self.next_update_notice = now + 60
+            status = call('status', timeout=3)
+            if maintenance():
+                return
+            self.store.activity.record_update(status)
+        if now >= self.next_notice_cleanup:
+            with self.store.connect() as db:
+                self.store.activity.expire(db)
+            self.next_notice_cleanup = now + 3600
+        if not maintenance():
+            self.store.activity.send_next()
 
     def loop(self):
         while not self.stop_event.is_set():

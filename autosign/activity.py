@@ -1,8 +1,10 @@
 """Per-run diagnostics and a bounded notification inbox, committed with the run."""
-from datetime import timedelta
+from datetime import datetime, timedelta
 import json
+import re
 import subprocess
 import sys
+from zoneinfo import ZoneInfo
 
 from .evidence import image_bytes
 from .notification_channels import CHANNELS, channel_config, deliver_channel, webhook_url
@@ -20,6 +22,7 @@ CREATE TABLE IF NOT EXISTS notice_channels (provider TEXT PRIMARY KEY, sealed_co
 CREATE TABLE IF NOT EXISTS notice_deliveries (notice_id INTEGER NOT NULL REFERENCES notices(id) ON DELETE CASCADE,
     provider TEXT NOT NULL, version INTEGER NOT NULL, status TEXT NOT NULL,
     PRIMARY KEY(notice_id,provider));
+CREATE TABLE IF NOT EXISTS notice_events (event_key TEXT PRIMARY KEY, created TEXT NOT NULL);
 '''
 ERRORS = {'failed': '签到未成功，请查看执行记录。', 'needs_login': '账号登录已过期，请重新连接。',
           'needs_verification': '网站要求人工验证。', 'unsupported': '该网站的签到方式或活动暂不支持。',
@@ -46,8 +49,11 @@ class Activity:
 
     def expire(self, db):
         db.execute('DELETE FROM run_images WHERE expires<=?', (stamp(),))
+        db.execute('DELETE FROM notice_events WHERE created<?', (stamp(utcnow() - timedelta(days=180)),))
 
-    def add_notice(self, db, run, kind, message):
+    def add_notice(self, db, run, kind, message, event_key=None):
+        if event_key and not db.execute('INSERT OR IGNORE INTO notice_events VALUES(?,?)', (event_key, stamp())).rowcount:
+            return False
         channels = db.execute('SELECT provider,version FROM notice_channels').fetchall()
         cursor = db.execute('INSERT OR IGNORE INTO notices(run_id,kind,task_name,message,created,delivery) VALUES(?,?,?,?,?,?)',
                             (run['id'], kind, run['task_name'], message, stamp(), 'pending' if channels else 'off'))
@@ -55,35 +61,103 @@ class Activity:
             for channel in channels:
                 db.execute("INSERT INTO notice_deliveries VALUES(?,?,?,'pending')", (cursor.lastrowid, channel['provider'], channel['version']))
         db.execute('DELETE FROM notices WHERE id NOT IN (SELECT id FROM notices ORDER BY id DESC LIMIT 200)')
+        return bool(cursor.rowcount)
+
+    def event_notice(self, db, kind, name, message, event_key=None):
+        # Non-check-in events have negative IDs and never create execution records.
+        identifier = min(-1, db.execute('SELECT coalesce(min(run_id),0)-1 FROM notices').fetchone()[0])
+        return self.add_notice(db, {'id': identifier, 'task_name': name}, kind, message, event_key)
+
+    @staticmethod
+    def last_balance(db, task_id, revision, before_run=None):
+        observation = db.execute('SELECT amount,observed_at FROM account_balances WHERE task_id=? AND config_revision=?',
+                                 (task_id, revision)).fetchone()
+        run = db.execute('SELECT balance_after,finished_at FROM runs WHERE task_id=? AND config_revision=? '
+                         'AND balance_after IS NOT NULL AND id<? ORDER BY id DESC LIMIT 1',
+                         (task_id, revision, before_run or 9223372036854775807)).fetchone()
+        if observation and (not run or observation['observed_at'] >= (run['finished_at'] or '')):
+            return observation['amount']
+        return run['balance_after'] if run else None
 
     def record(self, db, run, values, snapshot, result):
-        task = db.execute('SELECT config_revision,sealed_spec FROM tasks WHERE id=?', (run['task_id'],)).fetchone()
+        task = db.execute('SELECT config_revision,timezone FROM tasks WHERE id=?', (run['task_id'],)).fetchone()
         if not task or task['config_revision'] != run['config_revision']:
             return
+        if not db.execute('INSERT OR IGNORE INTO notice_events VALUES(?,?)', ('run:' + str(run['id']), stamp())).rowcount:
+            return
         previous = (run['task_id'], run['config_revision'], run['id'])
+        after = values.get('balance_after')
+        before = values.get('balance_before')
+        if before is None:
+            before = self.last_balance(db, run['task_id'], run['config_revision'], run['id'])
+        if after is not None:
+            # This committed result supersedes older reads, even within the same second.
+            db.execute('DELETE FROM account_balances WHERE task_id=? AND config_revision=?',
+                       (run['task_id'], run['config_revision']))
+        changed = before is not None and after is not None and before != after
+        amount = f'当前额度/余额 {after}。' if after is not None else '当前额度/余额：网站未返回。'
         if run['status'] in ERRORS:
             last = db.execute('SELECT status FROM runs WHERE task_id=? AND config_revision=? AND id<? ORDER BY id DESC LIMIT 1', previous).fetchone()
             if not last or last['status'] != run['status']:
-                self.add_notice(db, run, 'error', ERRORS[run['status']])
+                self.add_notice(db, run, 'error', ERRORS[run['status']] + '\n' + amount)
             if result.get('_image') and snapshot and self.store.spec(snapshot).get('failure_screenshot'):
                 raw = image_bytes(result['_image'])
                 if raw:
                     db.execute('INSERT OR REPLACE INTO run_images VALUES(?,?,?)',
                                (run['id'], stamp(utcnow() + timedelta(days=7)), self.store.cipher.encrypt(raw)))
                     db.execute('DELETE FROM run_images WHERE run_id NOT IN (SELECT run_id FROM run_images ORDER BY run_id DESC LIMIT 20)')
-        after = values.get('balance_after')
-        balance_notice = False
-        if after is not None:
-            last = db.execute('SELECT balance_after FROM runs WHERE task_id=? AND config_revision=? AND id<? AND balance_after IS NOT NULL ORDER BY id DESC LIMIT 1', previous).fetchone()
-            before = last['balance_after'] if last else values.get('balance_before')
-            if before is not None and before != after:
-                reward = f"本次收益 +{values['reward']}。" if values.get('reward') is not None else ''
-                self.add_notice(db, run, 'balance', reward + f'账号余额从 {before} 变为 {after}。')
-                balance_notice = True
-        if run['status'] == 'success' and not balance_notice:
-            reward = f"本次收益 +{values['reward']}。" if values.get('reward') is not None else '网站未返回本次收益。'
-            self.add_notice(db, run, 'success', '网站已确认签到成功。' + reward)
+        if run['status'] in ('success', 'already_done'):
+            when = datetime.fromisoformat(run['started_at'] or run['queued_at']).astimezone(ZoneInfo(task['timezone']))
+            key = f"daily:{run['task_id']}:{run['config_revision']}:{when.date()}"
+            if run['status'] == 'success':
+                reward = f"本次收益 +{values['reward']}。" if values.get('reward') is not None else '本次收益：网站未返回。'
+                message = '网站已确认签到成功。\n' + reward
+            else:
+                message = '网站已确认今日已签到，本次未重复领取。'
+            message += '\n' + amount
+            if changed:
+                message += f'\n账号余额从 {before} 变为 {after}。'
+            message += '\n签到时间：' + when.strftime('%Y-%m-%d %H:%M:%S')
+            daily_notice = self.add_notice(db, run, 'success', message, key)
+            if changed and not daily_notice:
+                self.add_notice(db, run, 'balance', message)
         self.expire(db)
+
+    def record_balance(self, db, task, before, after):
+        if before is not None and before != after:
+            self.event_notice(db, 'balance', task['name'], f'账号额度/余额已更新。\n账号余额从 {before} 变为 {after}。\n当前额度/余额 {after}。')
+
+    def record_update(self, status):
+        """Observe the existing updater; never check the registry or apply an update here."""
+        if not isinstance(status, dict) or not status.get('supported') or status.get('busy'):
+            return
+        current, latest = status.get('current_revision', ''), status.get('latest_revision', '')
+        valid = lambda value: isinstance(value, str) and re.fullmatch(r'[a-f0-9]{40}', value)
+        job = status.get('job_id', '')
+        if not isinstance(job, str) or not re.fullmatch(r'[a-f0-9]{32}', job):
+            backup = status.get('backup', '')
+            match = re.fullmatch(r'backups/web-updates/([a-f0-9]{32})', backup) if isinstance(backup, str) else None
+            job = match[1] if match else ''
+        phase = status.get('phase')
+        if not isinstance(phase, str):
+            return
+        outcomes = {'success': '系统更新成功，服务已恢复。', 'failed': '系统更新失败，原版本继续运行。请检查网络和磁盘后重试。',
+                    'rolled_back': '系统更新失败，已回滚旧版本和数据。请到系统更新页面查看。',
+                    'needs_recovery': '系统更新需要人工恢复，请到系统更新页面查看。'}
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if valid(current) and phase in outcomes:
+                target = status.get('target_revision')
+                target = target if valid(target) else current
+                identifier = job or current + ':' + (latest if valid(latest) else target)
+                message = outcomes[phase] + '\n当前版本：' + current[:12]
+                if target != current:
+                    message += '\n目标版本：' + target[:12]
+                if phase != 'success' or target == current:
+                    self.event_notice(db, 'update', '签到助手 · 系统更新', message, 'update:' + identifier + ':' + phase)
+            if status.get('available') and valid(latest) and valid(current) and latest != current:
+                message = f'发现签到助手新版本 {latest[:12]}。\n当前版本：{current[:12]}。\n请到后台「系统更新」查看并决定是否升级；不会自动安装。'
+                self.event_notice(db, 'update_available', '签到助手 · 发现新版本', message, 'release:' + latest)
 
     def image(self, run_id):
         with self.store.connect() as db:

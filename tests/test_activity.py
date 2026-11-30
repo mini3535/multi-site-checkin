@@ -34,17 +34,17 @@ class ActivityFlowTests(unittest.TestCase):
 
     def test_values_render_and_notices_deduplicate_mark_read_and_do_not_compare_new_account(self):
         self.finish('already_done',{'metrics':{'balance_after':0}})
-        self.assertEqual(self.store.activity.unread(),0)
+        self.assertEqual(self.store.activity.unread(),1)
         self.finish('success',{'metrics':{'reward':'0.30','balance_before':'0','balance_after':'0.3'}})
         self.finish('already_done',{'metrics':{'balance_after':'0.3000'}})
         self.finish('needs_login'); self.finish('needs_login')
-        self.assertEqual(self.store.activity.unread(),2)
+        self.assertEqual(self.store.activity.unread(),3)
         html=self.client.get('/').get_data(as_text=True)
         self.assertIn('本次收益',html);self.assertIn('+0.3',html)
         cfg = spec(); cfg['storage_state']['origins'][0]['localStorage'][0]['value']='new-account-fixture'
         self.store.save_task(self.fields,cfg,self.task)
         self.finish('already_done',{'metrics':{'balance_after':45}})
-        self.assertEqual(self.store.activity.unread(),2)
+        self.assertEqual(self.store.activity.unread(),4)
         html=self.client.get('/notifications').get_data(as_text=True); self.assertIn('从 0 变为 0.3',html)
         self.client.post('/notifications/read',data={'csrf_token':self.csrf,'through':self.store.activity.inbox()[0]['id']})
         self.assertEqual(self.store.activity.unread(),0)

@@ -83,6 +83,8 @@ class UpdateTransactionTests(unittest.TestCase):
         manager = self.manager()
         self.begin(manager)
         self.assertTrue(manager.status()["busy"])
+        self.assertEqual(manager.status()["target_revision"], NEW)
+        self.assertEqual(manager.status()["job_id"], manager.state["job"])
         with self.assertRaises(UpdateError):
             manager.begin(NEW)
         manager.run(RELEASE)

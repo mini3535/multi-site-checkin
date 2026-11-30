@@ -261,6 +261,8 @@ class Manager:
                     "busy": busy, "phase": phase, "message": state["message"],
                     "current_revision": current["revision"] if current else "",
                     "latest_revision": release["revision"] if release else "",
+                    "job_id": state.get("job", ""),
+                    "target_revision": state.get("target_revision", ""),
                     "checked_at": self.checked_at,
                     "can_update": available and not busy and release["protocol"] == "1" and state["phase"] != "needs_recovery",
                     "backup": state.get("backup", "")}
@@ -295,6 +297,7 @@ class Manager:
             # Persist recovery information before any container can be stopped.
             self.save(phase="downloading", message="正在下载新版本，当前助手继续运行。",
                       job=uuid.uuid4().hex, previous=self.current["image"], tunnel=self.current["tunnel"],
+                      target_revision=revision,
                       backup="", stopped=False, backed_up=False, cleaned_images=0)
             threading.Thread(target=self.run, args=(dict(self.release),), daemon=True).start()
             return self.status()

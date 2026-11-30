@@ -141,7 +141,7 @@ input,textarea,select{border-color:#cbd8dc;border-radius:7px;background:#fff}inp
 @media(max-width:480px){.notification-test-actions{align-items:flex-start;flex-direction:column;gap:5px}}
 .notice-list {list-style:none;padding:0;margin:1.2rem 0}
 .notice-list li {padding:1rem 0;border-bottom:1px solid #dbe4e7;display:flex;justify-content:space-between;align-items:baseline;gap:1rem;flex-wrap:wrap}
-.notice-list p {margin:.4rem 0}.notice-list small {color:#50636b}
+.notice-list p {margin:.4rem 0;white-space:pre-line}.notice-list small {color:#50636b}.notification-events{margin-bottom:14px}
 
 .dashboard-page .task-grid{align-items:start;gap:12px}
 .dashboard-page .task-card{padding:14px 14px 10px}

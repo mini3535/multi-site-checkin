@@ -129,11 +129,15 @@ class Store:
         if not result.get('ok') or value is None:
             return False
         with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            before = self.activity.last_balance(db, task['id'], task['config_revision'])
             row = db.execute('''INSERT INTO account_balances(task_id,config_revision,amount,observed_at)
                 SELECT id,config_revision,?,? FROM tasks WHERE id=? AND config_revision=?
                 ON CONFLICT(task_id) DO UPDATE SET config_revision=excluded.config_revision,
                 amount=excluded.amount,observed_at=excluded.observed_at''',
                 (value, stamp(), task['id'], task['config_revision']))
+            if row.rowcount:
+                self.activity.record_balance(db, task, before, value)
             return bool(row.rowcount)
 
     def save_task(self, fields, spec, task_id=None, now=None, expected_revision=None):
