@@ -149,7 +149,9 @@ class Activity:
             if valid(current) and phase in outcomes:
                 target = status.get('target_revision')
                 target = target if valid(target) else current
-                identifier = job or current + ':' + (latest if valid(latest) else target)
+                # Legacy updaters expose no job ID for preflight failures. Their
+                # persisted failure must not become a new event as latest moves.
+                identifier = job or 'legacy:' + current
                 message = outcomes[phase] + '\n当前版本：' + current[:12]
                 if target != current:
                     message += '\n目标版本：' + target[:12]

@@ -158,6 +158,13 @@ class NotificationEventTests(unittest.TestCase):
             self.store.activity.record_update(invalid)
         self.assertEqual(len(self.store.activity.inbox()), 1)
 
+    def test_legacy_download_failure_does_not_repeat_when_another_release_is_published(self):
+        status = {'supported': True, 'busy': False, 'phase': 'failed', 'current_revision': OLD,
+                  'latest_revision': NEW}
+        self.store.activity.record_update(status)
+        self.store.activity.record_update({**status, 'latest_revision': 'd' * 40})
+        self.assertEqual(len(self.store.activity.inbox()), 1)
+
     def test_worker_observes_existing_updater_without_registry_check_and_pauses_in_maintenance(self):
         worker = Worker(self.store)
         self.addCleanup(worker.pool.shutdown)
