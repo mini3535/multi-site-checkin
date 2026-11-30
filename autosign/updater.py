@@ -27,6 +27,7 @@ IMAGE = "ghcr.io/mini3535/multi-site-checkin"
 IMAGE_SOURCE = "https://github.com/mini3535/multi-site-checkin"
 REVISION = re.compile(r"[a-f0-9]{40}")
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
+JOB = re.compile(r"[a-f0-9]{32}")
 ACTIVE = {"downloading", "preflight", "stopping", "backing_up", "starting", "rolling_back"}
 
 
@@ -116,6 +117,46 @@ class Deployment:
         return {"revision": revision, "image": info["Image"], "tunnel": "tunnel" in config["services"],
                 "healthy": info.get("State", {}).get("Health", {}).get("Status") == "healthy"}
 
+    def updater(self):
+        config = json.loads(self.compose("config", "--format", "json"))
+        if config["services"].get("updater", {}).get("image") != IMAGE + ":latest":
+            raise UpdateError("自定义更新服务需在终端更新，已保留原服务。")
+        container = self.compose("ps", "-a", "-q", "updater").strip()
+        if not re.fullmatch(r"[a-f0-9]{12,64}", container):
+            raise UpdateError("未找到唯一的更新服务，请在终端完成一次完整更新。")
+        info = json.loads(self.command(["container", "inspect", container]))[0]
+        if not DIGEST.fullmatch(info.get("Image", "")):
+            raise UpdateError("无法安全识别更新服务镜像，已保留原服务。")
+        return {"image": info["Image"],
+                "healthy": info.get("State", {}).get("Health", {}).get("Status") == "healthy"}
+
+    def handoff_updater(self, image, job, revision):
+        """A short-lived container survives replacement of the companion itself.
+
+        It uses the already-downloaded application image and the companion's
+        existing mounts. No third image, download or app Docker socket is needed.
+        """
+        if (not isinstance(job, str) or not JOB.fullmatch(job)
+                or not isinstance(revision, str) or not REVISION.fullmatch(revision)
+                or not isinstance(image, str)
+                or not (DIGEST.fullmatch(image) or image.startswith(IMAGE + "@")
+                        and DIGEST.fullmatch(image[len(IMAGE) + 1:]))):
+            raise UpdateError("更新服务同步参数无效。")
+        current, updater = self.current(), self.updater()
+        if current["revision"] != revision or not current["healthy"]:
+            raise UpdateError("主程序尚未通过新版健康检查，已保留更新服务。")
+        # Pulling an immutable digest does not move the daemon's old latest tag.
+        # Only a committed, healthy release may move it; otherwise it pins the
+        # old companion image even after that container has been replaced.
+        self.command(["image", "tag", current["image"], IMAGE + ":latest"], timeout=15)
+        if updater["image"] == current["image"]:
+            return False
+        self.compose("run", "-d", "--rm", "--no-deps", "--pull", "never", "--name",
+                     "autosign-updater-handoff-" + job, "updater", "python", "-m",
+                     "autosign.updater", "--handoff", job, revision, image, updater["image"],
+                     image=image, timeout=45)
+        return True
+
     def cleanup_images(self):
         """Remove only obsolete, untagged official images after a healthy update.
 
@@ -144,7 +185,9 @@ class Deployment:
             config = info.get("Config") or {}
             if (config.get("Labels") or {}).get("org.opencontainers.image.source") != IMAGE_SOURCE:
                 continue
-            if any(tag != "<none>:<none>" for tag in info.get("RepoTags") or []):
+            if any(tag != "<none>:<none>" and not (
+                    tag.startswith(IMAGE + "@") and DIGEST.fullmatch(tag[len(IMAGE) + 1:]))
+                    for tag in info.get("RepoTags") or []):
                 continue
             env = dict(item.split("=", 1) for item in config.get("Env") or [] if "=" in item)
             if not REVISION.fullmatch(env.get("AUTOSIGN_BUILD_REVISION", "")):
@@ -254,7 +297,7 @@ class Manager:
     def status(self):
         # Health/status must remain responsive during registry checks and reboots.
         state, release, current = dict(self.state), self.release, self.current
-        phase = "cleaning" if self.cleaning else state["phase"]
+        phase = "cleaning" if self.cleaning or state.get("handoff_pending") else state["phase"]
         busy = phase in ACTIVE or phase == "cleaning"
         available = bool(release and current and release["revision"] != current["revision"])
         return {"supported": current is not None, "available": available,
@@ -269,6 +312,13 @@ class Manager:
 
     def check(self):
         with self.lock:
+            if self.state.get("handoff_pending"):
+                try:
+                    self.finish_handoff(self.state.get("job"))
+                except Exception:
+                    if time.time() - self.state.get("handoff_started", 0) > 600:
+                        self.finish_handoff(self.state.get("job"), failed=True)
+                return self.status()
             if self.state["phase"] in ACTIVE or self.state["phase"] == "needs_recovery":
                 return self.status()
             try:
@@ -298,7 +348,8 @@ class Manager:
             self.save(phase="downloading", message="正在下载新版本，当前助手继续运行。",
                       job=uuid.uuid4().hex, previous=self.current["image"], tunnel=self.current["tunnel"],
                       target_revision=revision,
-                      backup="", stopped=False, backed_up=False, cleaned_images=0)
+                      backup="", stopped=False, backed_up=False, cleaned_images=0,
+                      handoff_pending=False)
             threading.Thread(target=self.run, args=(dict(self.release),), daemon=True).start()
             return self.status()
 
@@ -313,11 +364,38 @@ class Manager:
 
     def cleanup(self):
         with self.lock:
-            if self.state["phase"] in ACTIVE or self.state["phase"] == "needs_recovery":
+            if self.status()["busy"] or self.state["phase"] == "needs_recovery":
                 raise UpdateError("更新或恢复尚未完成，已保留旧镜像。")
             removed = self.deployment.cleanup_images()
             return {"ok": True, "removed": removed,
                     "message": f"已清理 {removed} 份未使用的签到旧镜像，运行服务与账号数据保留。"}
+
+    def finish_handoff(self, job, failed=False):
+        with self.lock:
+            if (not isinstance(job, str) or not JOB.fullmatch(job)
+                    or self.state.get("job") != job or self.state["phase"] != "success"):
+                raise UpdateError("更新服务同步任务已变化。")
+            if not self.state.get("handoff_pending"):
+                return {"ok": True}
+            if failed:
+                self.save(handoff_pending=False,
+                          message="主程序更新完成。更新服务同步未完成，旧镜像已保留；请在原目录完成一次终端完整更新。")
+                return {"ok": True}
+            current, updater = self.deployment.current(), self.deployment.updater()
+            if (not current["healthy"] or current["revision"] != self.state["target_revision"]
+                    or not updater["healthy"] or updater["image"] != current["image"]):
+                raise UpdateError("更新服务尚未与主程序共用新版镜像。")
+            self.current = current
+            try:
+                removed = self.deployment.cleanup_images()
+            except Exception:
+                self.save(handoff_pending=False,
+                          message="更新完成，主程序与更新服务已共用同一镜像。旧镜像清理未完成，可稍后重试。")
+            else:
+                total = self.state.get("cleaned_images", 0) + removed
+                self.save(handoff_pending=False, cleaned_images=total,
+                          message=f"更新完成，主程序与更新服务已共用同一镜像，已清理 {total} 份闲置旧镜像。扩展有变化时请单独更新。")
+            return {"ok": True}
 
     def run(self, release):
         job = self.state.get("job")
@@ -360,6 +438,20 @@ class Manager:
                     else:
                         self.save(cleaned_images=removed,
                                   message=f"更新完成，已清理 {removed} 份未使用的旧镜像。扩展有变化时请单独更新。")
+                    # Commit a durable handoff before launching the helper. The
+                    # helper waits for maintenance to end, then replaces only
+                    # the companion. It cannot roll back the healthy app/data.
+                    cleanup_message = self.state["message"]
+                    self.save(handoff_pending=True, handoff_started=int(time.time()),
+                              handoff_image=image, message="主程序更新完成，正在让更新服务共用同一镜像。")
+                    try:
+                        pending = self.deployment.handoff_updater(image, job, release["revision"])
+                    except Exception:
+                        self.finish_handoff(job, failed=True)
+                    else:
+                        if not pending:
+                            self.save(handoff_pending=False,
+                                      message=cleanup_message + " 主程序与更新服务共用同一镜像。")
                 finally:
                     marker.unlink(missing_ok=True)
                     self.cleaning = False
@@ -390,6 +482,10 @@ class Manager:
 
 
 def main():
+    if sys.argv[1:2] == ["--handoff"]:
+        from .update_handoff import run
+        run(sys.argv[2:])
+        return
     if sys.argv[1:] == ["--cleanup"]:
         from .update_client import call
         result = call("cleanup")
@@ -432,6 +528,8 @@ def main():
                     result = manager.retry_recovery()
                 elif action == "cleanup":
                     result = manager.cleanup()
+                elif action in ("handoff_complete", "handoff_failed"):
+                    result = manager.finish_handoff(request.get("revision"), failed=action == "handoff_failed")
                 else:
                     raise ValueError()
             except (ValueError, UpdateError, OSError):
@@ -450,7 +548,7 @@ def main():
         def periodic():
             while True:
                 manager.check()
-                time.sleep(3600 if manager.current else 60)
+                time.sleep(3 if manager.state.get("handoff_pending") else 3600 if manager.current else 60)
 
         threading.Thread(target=periodic, daemon=True).start()
         server.serve_forever()

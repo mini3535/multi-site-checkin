@@ -21,10 +21,11 @@ RELEASE = {"revision": NEW, "digest": "sha256:" + "d" * 64, "protocol": "1", "cr
 
 
 class FakeDeployment:
-    def __init__(self, failure=""):
+    def __init__(self, failure="", handoff=False):
         self.failure = failure
         self.calls = []
         self.revision = OLD
+        self.pending = handoff
 
     def current(self):
         return {"revision": self.revision, "image": OLD_IMAGE, "tunnel": True}
@@ -63,6 +64,15 @@ class FakeDeployment:
             raise UpdateError("secret Docker cleanup error")
         return 2
 
+    def handoff_updater(self, image, job, revision):
+        self.calls.append("handoff")
+        if self.failure == "handoff":
+            raise UpdateError("secret companion configuration")
+        return self.pending
+
+    def updater(self):
+        return {"image": OLD_IMAGE, "healthy": True}
+
 
 class UpdateTransactionTests(unittest.TestCase):
     def setUp(self):
@@ -70,8 +80,8 @@ class UpdateTransactionTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def manager(self, failure="", release=None):
-        return Manager(FakeDeployment(failure), self.root, fetch=lambda: dict(release or RELEASE))
+    def manager(self, failure="", release=None, handoff=False):
+        return Manager(FakeDeployment(failure, handoff), self.root, fetch=lambda: dict(release or RELEASE))
 
     def begin(self, manager):
         # Keep the transaction synchronous while testing all persisted phases.
@@ -80,7 +90,7 @@ class UpdateTransactionTests(unittest.TestCase):
             thread.return_value.start.assert_called_once()
 
     def test_success_downloads_before_stopping_and_checks_new_revision(self):
-        manager = self.manager()
+        manager = self.manager(handoff=True)
         self.begin(manager)
         self.assertTrue(manager.status()["busy"])
         self.assertEqual(manager.status()["target_revision"], NEW)
@@ -88,12 +98,16 @@ class UpdateTransactionTests(unittest.TestCase):
         with self.assertRaises(UpdateError):
             manager.begin(NEW)
         manager.run(RELEASE)
-        self.assertEqual(manager.deployment.calls, ["download", "preflight", "stop", "backup", "new", "cleanup"])
+        self.assertEqual(manager.deployment.calls, ["download", "preflight", "stop", "backup", "new", "cleanup", "handoff"])
+        self.assertTrue(manager.state["handoff_pending"])
+        self.assertTrue(manager.status()["busy"])
+        manager.deployment.current = lambda: {"image": OLD_IMAGE, "revision": NEW, "healthy": True}
+        manager.finish_handoff(manager.state["job"])
         self.assertEqual(manager.status()["phase"], "success")
         self.assertFalse(manager.status()["available"])
         self.assertFalse((self.root / "maintenance").exists())
         self.assertEqual(json.loads((self.root / "state.json").read_text())["previous"], OLD_IMAGE)
-        self.assertEqual(json.loads((self.root / "state.json").read_text())["cleaned_images"], 2)
+        self.assertEqual(json.loads((self.root / "state.json").read_text())["cleaned_images"], 4)
 
     def test_cleanup_failure_does_not_rollback_a_successful_update(self):
         manager = self.manager("cleanup")
@@ -106,6 +120,55 @@ class UpdateTransactionTests(unittest.TestCase):
         self.assertNotIn("secret", manager.status()["message"])
         self.assertIn("清理未完成", manager.status()["message"])
         self.assertFalse((self.root / "maintenance").exists())
+
+    def test_handoff_failure_keeps_healthy_app_and_database_and_clears_busy(self):
+        manager = self.manager("handoff")
+        self.begin(manager)
+        manager.run(RELEASE)
+        self.assertEqual(manager.status()["phase"], "success")
+        self.assertFalse(manager.status()["busy"])
+        self.assertIn("同步未完成", manager.status()["message"])
+        self.assertNotIn("secret", manager.status()["message"])
+        self.assertNotIn("restore", manager.deployment.calls)
+        self.assertNotIn("old", manager.deployment.calls)
+
+    def test_pending_handoff_survives_restart_without_rolling_back_application(self):
+        manager = self.manager(handoff=True)
+        self.begin(manager)
+        manager.run(RELEASE)
+        restarted = self.manager()
+        restarted.recover()
+        self.assertEqual(restarted.deployment.calls, [])
+        restarted.deployment.current = lambda: {"image": OLD_IMAGE, "revision": NEW, "healthy": True}
+        restarted.check()
+        self.assertFalse(restarted.status()["busy"])
+        self.assertEqual(restarted.state["cleaned_images"], 4)
+        self.assertIn("共用同一镜像", restarted.status()["message"])
+        self.assertEqual(restarted.deployment.calls, ["cleanup"])
+
+    def test_stalled_handoff_times_out_without_rolling_back_or_deleting_images(self):
+        manager = self.manager(handoff=True)
+        self.begin(manager)
+        manager.run(RELEASE)
+        manager.deployment.current = lambda: {"image": OLD_IMAGE, "revision": NEW, "healthy": False}
+        with patch("autosign.updater.time.time", return_value=manager.state["handoff_started"] + 601):
+            manager.check()
+        self.assertFalse(manager.status()["busy"])
+        self.assertIn("同步未完成", manager.status()["message"])
+        self.assertNotIn("restore", manager.deployment.calls)
+        self.assertEqual(manager.deployment.calls.count("cleanup"), 1)
+
+    def test_obsolete_handoff_cannot_finish_or_fail_another_update(self):
+        manager = self.manager(handoff=True)
+        self.begin(manager)
+        manager.run(RELEASE)
+        job = manager.state["job"]
+        for invalid in ("f" * 32 if job != "f" * 32 else "e" * 32, "../escape", None):
+            with self.subTest(invalid=invalid), self.assertRaises(UpdateError):
+                manager.finish_handoff(invalid)
+        self.assertTrue(manager.state["handoff_pending"])
+        manager.finish_handoff(job, failed=True)
+        self.assertFalse(manager.status()["busy"])
 
     def test_restart_after_success_does_not_rollback_to_a_cleaned_image(self):
         manager = self.manager()
@@ -370,6 +433,15 @@ class ImageCleanupTests(unittest.TestCase):
         deployment = self.deployment([])
         self.assertEqual(deployment.cleanup_images(), 0)
         self.assertEqual(len(deployment.command.call_args_list), 2)
+
+    def test_digest_references_in_containerd_repo_tags_do_not_pin_unused_official_images(self):
+        image = self.image(RepoTags=[IMAGE + "@sha256:" + "9" * 64])
+        deployment = self.deployment([image])
+        self.assertEqual(deployment.cleanup_images(), 1)
+        deployment.command.assert_called_with(["image", "rm", self.obsolete], timeout=30)
+        image["RepoTags"] = ["example.com/custom@sha256:" + "9" * 64]
+        deployment = self.deployment([image])
+        self.assertEqual(deployment.cleanup_images(), 0)
 
     def test_invalid_image_identifiers_fail_before_any_removal(self):
         deployment = self.deployment([self.image("--force")])

@@ -27,6 +27,11 @@ def inside(good_image, bad_image, revision, obsolete_image):
     class LocalCandidate(Deployment):
         candidate = good_image
 
+        def handoff_updater(self, image, job, revision):
+            # This transaction fixture owns an in-process Manager, not the
+            # socket daemon. Real companion replacement is checked outside.
+            return False
+
         def prepare(self, release):
             # CI has not published these images. Use their immutable local IDs.
             info = json.loads(self.command(["image", "inspect", self.candidate]))[0]
@@ -92,7 +97,8 @@ def outside():
         baseline_file.write_text("FROM " + image + "\nENV AUTOSIGN_BUILD_REVISION=" + OLD + "\n")
         # Fixtures extend a locally loaded, deliberately unpublished image.
         # The daemon builder can resolve it; the isolated cache builder cannot.
-        run(["docker", "buildx", "build", "--builder", "default", "--load", "-f", str(baseline_file), "-t", baseline, "."])
+        run(["docker", "buildx", "build", "--builder", "default", "--load", "--build-arg", "SOURCE_DATE_EPOCH=1",
+             "-f", str(baseline_file), "-t", baseline, "."])
         bad_file = root / "Bad.Dockerfile"
         bad_command = "import sqlite3; c=sqlite3.connect('/data/autosign.db'); c.execute(\"UPDATE update_fixture SET value='bad-migration'\"); c.commit(); raise SystemExit(1)"
         bad_file.write_text("FROM " + image + "\nENV AUTOSIGN_BUILD_REVISION=" + BAD + "\nCMD " + json.dumps(["python", "-c", bad_command]) + "\n")
@@ -112,6 +118,44 @@ def outside():
             compose("stop", "updater")
             output = compose("run", "--rm", "--no-deps", "--pull", "never", "-T", "updater", "python", "tools/smoke_update.py", "--inside", source_id, bad_id, revision, obsolete_id)
             print(output)
+
+            # Mirror an upgraded app with a still-running old companion. The
+            # detached helper must replace that companion, share the app image,
+            # and free the old full image without touching app identity/data.
+            old_id = run(["docker", "image", "inspect", "--format", "{{.Id}}", baseline])
+            app_id = compose("ps", "-q", "app")
+            before_env = (root / ".env").read_bytes()
+            job = secrets.token_hex(16)
+            state = {"phase": "success", "message": "Fixture companion synchronization.",
+                     "job": job, "target_revision": revision, "handoff_image": source_id,
+                     "handoff_pending": True, "handoff_started": int(time.time()), "cleaned_images": 0}
+            write_state = ("import os; from pathlib import Path; "
+                           "p=Path('/run/autosign-update/state.json'); "
+                           "p.write_text(" + repr(json.dumps(state)) + "); os.chmod(p,0o600)")
+            compose("run", "--rm", "--no-deps", "--pull", "never", "-T", "updater", "python", "-c", write_state)
+            compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "90", "updater")
+            schedule = ("from autosign.updater import Deployment; "
+                        "d=Deployment(" + repr(str(root)) + ",'/data'); "
+                        "assert d.handoff_updater(" + repr(source_id) + "," + repr(job) + "," + repr(revision) + ")")
+            compose("run", "--rm", "--no-deps", "--pull", "never", "-T", "updater", "python", "-c", schedule)
+            deadline = time.monotonic() + 210
+            while True:
+                status = json.loads(compose("exec", "-T", "app", "python", "-c",
+                                           "import json; from autosign.update_client import call; print(json.dumps(call('status')))") or "{}")
+                if not status.get("busy") and status.get("phase") == "success" and status.get("current_revision") == revision:
+                    break
+                if time.monotonic() >= deadline:
+                    raise AssertionError("Companion did not finish sharing the app image: " + repr(status))
+                time.sleep(1)
+            updater_id = compose("ps", "-q", "updater")
+            assert run(["docker", "inspect", "--format", "{{.Image}}", updater_id]) == source_id
+            assert compose("ps", "-q", "app") == app_id, "Companion synchronization restarted the app"
+            assert (root / ".env").read_bytes() == before_env, "Companion synchronization changed secrets"
+            compose("exec", "-T", "app", "python", "-c",
+                    "import sqlite3; c=sqlite3.connect('/data/autosign.db'); assert c.execute('SELECT value FROM update_fixture').fetchone()[0]=='preserved'")
+            assert old_id not in run(["docker", "image", "ls", "--quiet", "--no-trunc"]), "The old companion image is still pinned"
+            assert run(["docker", "image", "inspect", "--format", "{{.Id}}", baseline]) == source_id
+            print("Real companion self-replacement, single shared image, safe cleanup and unchanged app/data passed.")
         finally:
             compose("down", "--volumes", "--remove-orphans")
             run(["docker", "image", "rm", bad_tag, baseline])

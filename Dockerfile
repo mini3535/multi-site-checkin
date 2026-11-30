@@ -15,8 +15,6 @@ RUN apt-get update \
     && chown 10001:10001 /app /data
 
 WORKDIR /app
-COPY --from=docker-tools /usr/local/bin/docker /usr/local/bin/docker
-COPY --from=docker-tools /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 LABEL org.opencontainers.image.source="https://github.com/mini3535/multi-site-checkin"
 COPY seccomp_profile.json /usr/share/autosign/seccomp_profile.json
 COPY requirements.txt ./
@@ -31,6 +29,8 @@ RUN python -m playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/*
 
 FROM runtime AS application
+COPY --from=docker-tools /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker-tools /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 COPY --chown=10001:10001 . ./
 
 # A code release must not invalidate the browser or dependency layers above.
