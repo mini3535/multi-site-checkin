@@ -143,3 +143,28 @@ class HandoffLaunchTests(unittest.TestCase):
             deployment.handoff_updater(TARGET, JOB, REVISION)
         deployment.command.assert_not_called()
         deployment.compose.assert_not_called()
+
+
+class UpdaterIdentityTests(unittest.TestCase):
+    def test_compose_oneoff_helpers_are_excluded_from_service_identity(self):
+        deployment = Deployment.__new__(Deployment)
+        deployment.compose = Mock(side_effect=[json.dumps({"services": {"updater": {"image": IMAGE + ":latest"}}}),
+                                               "1" * 64 + "\n" + "2" * 64 + "\n"])
+        service = {"Image": PREVIOUS, "Config": {"Labels": {"com.docker.compose.service": "updater",
+                                                          "com.docker.compose.oneoff": "False"}},
+                   "State": {"Health": {"Status": "healthy"}}}
+        helper = {"Image": IMAGE_ID, "Config": {"Labels": {"com.docker.compose.service": "updater",
+                                                         "com.docker.compose.oneoff": "True"}}}
+        deployment.command = Mock(return_value=json.dumps([helper, service]))
+        self.assertEqual(deployment.updater(), {"image": PREVIOUS, "healthy": True})
+        deployment.command.assert_called_once_with(["container", "inspect", "1" * 64, "2" * 64])
+
+    def test_missing_or_multiple_regular_companions_fail_closed(self):
+        for count in (0, 2):
+            deployment = Deployment.__new__(Deployment)
+            deployment.compose = Mock(side_effect=[json.dumps({"services": {"updater": {"image": IMAGE + ":latest"}}}), "1" * 64])
+            item = {"Config": {"Labels": {"com.docker.compose.service": "updater", "com.docker.compose.oneoff": "False"}}}
+            deployment.command = Mock(return_value=json.dumps([item] * count))
+            with self.subTest(count=count), self.assertRaises(UpdateError):
+                deployment.updater()
+

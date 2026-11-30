@@ -121,10 +121,20 @@ class Deployment:
         config = json.loads(self.compose("config", "--format", "json"))
         if config["services"].get("updater", {}).get("image") != IMAGE + ":latest":
             raise UpdateError("自定义更新服务需在终端更新，已保留原服务。")
-        container = self.compose("ps", "-a", "-q", "updater").strip()
-        if not re.fullmatch(r"[a-f0-9]{12,64}", container):
+        containers = self.compose("ps", "-a", "-q", "updater").split()
+        if (not containers or len(containers) > 8
+                or any(not re.fullmatch(r"[a-f0-9]{12,64}", item) for item in containers)):
             raise UpdateError("未找到唯一的更新服务，请在终端完成一次完整更新。")
-        info = json.loads(self.command(["container", "inspect", container]))[0]
+        # Compose ps also includes `compose run updater` one-off containers.
+        # Those include our handoff helper and must never be mistaken for the
+        # long-lived service that is being replaced.
+        records = json.loads(self.command(["container", "inspect", *containers]))
+        services = [item for item in records
+                    if (item.get("Config", {}).get("Labels") or {}).get("com.docker.compose.service") == "updater"
+                    and str((item.get("Config", {}).get("Labels") or {}).get("com.docker.compose.oneoff", "")).lower() == "false"]
+        if len(services) != 1:
+            raise UpdateError("未找到唯一的更新服务，请在终端完成一次完整更新。")
+        info = services[0]
         if not DIGEST.fullmatch(info.get("Image", "")):
             raise UpdateError("无法安全识别更新服务镜像，已保留原服务。")
         return {"image": info["Image"],
