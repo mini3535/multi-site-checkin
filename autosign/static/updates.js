@@ -26,9 +26,9 @@
     backup.textContent = '本次备份（在服务器数据卷内）：' + (result.backup || '');
     panel.querySelector('[data-update-reload]').hidden = result.phase !== 'success' || short(result.current_revision) === panel.dataset.current;
     if (!result.supported && !result.busy) document.querySelector('[data-update-manual]').open = true;
-    const order = ['downloading', 'preflight', 'stopping', 'backing_up', 'starting', 'success'];
+    const order = ['downloading', 'preflight', 'stopping', 'backing_up', 'starting', 'cleaning', 'success'];
     panel.querySelectorAll('[data-phase]').forEach(item => {
-      item.classList.toggle('is-active', item.dataset.phase === result.phase || (item.dataset.phase === 'backing_up' && result.phase === 'stopping'));
+      item.classList.toggle('is-active', item.dataset.phase === result.phase || (item.dataset.phase === 'backing_up' && result.phase === 'stopping') || (item.dataset.phase === 'starting' && result.phase === 'cleaning'));
       item.classList.toggle('is-done', order.indexOf(result.phase) > order.indexOf(item.dataset.phase));
     });
   };

@@ -231,6 +231,7 @@ class Manager:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.fetch = fetch
         self.lock = threading.RLock()
+        self.cleaning = False
         self.release = None
         self.current = None
         self.checked_at = 0
@@ -253,10 +254,11 @@ class Manager:
     def status(self):
         # Health/status must remain responsive during registry checks and reboots.
         state, release, current = dict(self.state), self.release, self.current
-        busy = state["phase"] in ACTIVE
+        phase = "cleaning" if self.cleaning else state["phase"]
+        busy = phase in ACTIVE or phase == "cleaning"
         available = bool(release and current and release["revision"] != current["revision"])
         return {"supported": current is not None, "available": available,
-                    "busy": busy, "phase": state["phase"], "message": state["message"],
+                    "busy": busy, "phase": phase, "message": state["message"],
                     "current_revision": current["revision"] if current else "",
                     "latest_revision": release["revision"] if release else "",
                     "checked_at": self.checked_at,
@@ -293,7 +295,7 @@ class Manager:
             # Persist recovery information before any container can be stopped.
             self.save(phase="downloading", message="正在下载新版本，当前助手继续运行。",
                       job=uuid.uuid4().hex, previous=self.current["image"], tunnel=self.current["tunnel"],
-                      backup="", stopped=False, backed_up=False)
+                      backup="", stopped=False, backed_up=False, cleaned_images=0)
             threading.Thread(target=self.run, args=(dict(self.release),), daemon=True).start()
             return self.status()
 
@@ -315,6 +317,7 @@ class Manager:
                     "message": f"已清理 {removed} 份未使用的签到旧镜像，运行服务与账号数据保留。"}
 
     def run(self, release):
+        job = self.state.get("job")
         marker = self.directory / "maintenance"
         try:
             image = self.deployment.prepare(release)
@@ -344,17 +347,23 @@ class Manager:
             # restart here must never attempt rollback to an already removed image.
             # The lock also prevents a new download from racing this cleanup.
             with self.lock:
-                self.save(phase="success", message="更新完成，正在整理未使用的旧镜像。")
+                self.cleaning = True
                 try:
-                    removed = self.deployment.cleanup_images()
-                except Exception:
-                    self.save(message="更新完成。旧镜像清理未完成，可稍后重试；当前服务不受影响。")
-                else:
-                    self.save(cleaned_images=removed,
-                              message=f"更新完成，已清理 {removed} 份未使用的旧镜像。扩展有变化时请单独更新。")
+                    self.save(phase="success", message="新版已通过检查，正在整理未使用的旧镜像。")
+                    try:
+                        removed = self.deployment.cleanup_images()
+                    except Exception:
+                        self.save(message="更新完成。旧镜像清理未完成，可稍后重试；当前服务不受影响。")
+                    else:
+                        self.save(cleaned_images=removed,
+                                  message=f"更新完成，已清理 {removed} 份未使用的旧镜像。扩展有变化时请单独更新。")
+                finally:
+                    marker.unlink(missing_ok=True)
+                    self.cleaning = False
         finally:
-            if self.state["phase"] != "needs_recovery":
-                marker.unlink(missing_ok=True)
+            with self.lock:
+                if self.state.get("job") == job and self.state["phase"] != "needs_recovery":
+                    marker.unlink(missing_ok=True)
 
     def recover(self):
         if self.state["phase"] in ACTIVE:

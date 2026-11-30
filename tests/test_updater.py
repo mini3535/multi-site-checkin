@@ -114,6 +114,31 @@ class UpdateTransactionTests(unittest.TestCase):
         self.assertEqual(second.deployment.calls, [])
         self.assertEqual(second.status()["phase"], "success")
 
+    def test_cleanup_commits_recovery_state_but_keeps_progress_busy_until_writable(self):
+        manager = self.manager()
+        self.begin(manager)
+        entered, release = threading.Event(), threading.Event()
+        def cleanup():
+            entered.set()
+            release.wait(3)
+            return 1
+        manager.deployment.cleanup_images = cleanup
+        worker = threading.Thread(target=manager.run, args=(RELEASE,))
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            self.assertEqual(json.loads((self.root / "state.json").read_text())["phase"], "success")
+            self.assertEqual(manager.status()["phase"], "cleaning")
+            self.assertTrue(manager.status()["busy"])
+            self.assertTrue((self.root / "maintenance").exists())
+        finally:
+            release.set()
+            worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(manager.status()["phase"], "success")
+        self.assertFalse(manager.status()["busy"])
+        self.assertFalse((self.root / "maintenance").exists())
+
     def test_cleanup_refuses_active_updates_and_pending_recovery(self):
         manager = self.manager()
         for phase in ("downloading", "preflight", "stopping", "backing_up", "starting", "rolling_back", "needs_recovery"):
