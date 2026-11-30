@@ -1,0 +1,111 @@
+"""Documented responses from a local, scripted provider; never use a real account."""
+from copy import deepcopy
+import json
+import unittest
+from unittest.mock import Mock
+from urllib.parse import urlsplit
+
+from autosign.browser_runner import validate_browser_spec
+from autosign.checkin_api import CHECKIN, PROFILE, REFRESH, amount, run_api, uses_api
+
+
+def spec(base='https://xingchiapi.com', **options):
+    return validate_browser_spec({'engine':'browser', 'site_id':'custom', 'start_url':base+'/dashboard',
+        'allowed_hosts':[urlsplit(base).hostname], 'steps':[], 'auto_success':True,
+        'storage_state':{'cookies':[], 'origins':[{'origin':base,'localStorage':[
+            {'name':'auth_token','value':'fixture-access'}, {'name':'refresh_token','value':'fixture-refresh'},
+            {'name':'auth_user','value':'{"id":19}'}]}]}, **options})
+
+
+def ok(data):
+    return {'status_code':200,'body':json.dumps({'code':0,'data':data})}
+
+
+class ApiCheckinTests(unittest.TestCase):
+    def exercise(self, *responses, task=None, probe=False):
+        transport = Mock(side_effect=list(responses))
+        result = run_api(task or spec(), transport=transport, probe=probe)
+        calls = [(c.args[0],urlsplit(c.args[1]).path) for c in transport.call_args_list]
+        self.assertLessEqual(calls.count(('POST',CHECKIN)), 1)
+        return result, calls, transport
+
+    def test_real_account_read_only_never_claims_or_rotates(self):
+        for response, expected in ((ok({'id':19}),'success'), (ok({'id':20}),'needs_login'),
+                                   (ok({'id':True}),'failed'), ({'status_code':401},'needs_login')):
+            out, calls, _ = self.exercise(response, probe=True)
+            self.assertEqual(out['status'],expected)
+            self.assertEqual(calls,[('GET',PROFILE)])
+            self.assertNotIn('_renewed_state',out)
+
+    def test_already_done_and_unavailable_never_write(self):
+        for data,status in (({'enabled':True,'claimed_today':True},'already_done'),
+                            ({'enabled':False,'claimed_today':False},'unsupported'),
+                            ({'claimed_today':'false','enabled':True},'unsupported')):
+            out,calls,_ = self.exercise(ok({'id':19,'balance':0}),ok(data))
+            self.assertEqual(out['status'],status)
+            self.assertEqual(calls,[('GET',PROFILE),('GET',CHECKIN)])
+            if status=='already_done':
+                self.assertEqual(out['metrics'],{'balance_before':'0','balance_after':'0'})
+
+    def test_one_claim_records_actual_reward_separately_from_balance_delta(self):
+        out,calls,_=self.exercise(ok({'id':19,'balance':'4.21'}),ok({'enabled':True,'claimed_today':False}),
+                                  ok({'status':{'claimed_today':True},'amount':0.25}),ok({'id':19,'balance':'4.40'}))
+        self.assertEqual(calls,[('GET',PROFILE),('GET',CHECKIN),('POST',CHECKIN),('GET',PROFILE)])
+        self.assertEqual(out['status'],'success')
+        self.assertEqual(out['metrics'],{'balance_before':'4.21','reward':'0.25','balance_after':'4.4'})
+
+    def test_uncertain_claim_reconciles_with_reads_without_claim_replay(self):
+        for ack,done,status in ((TimeoutError(),True,'already_done'),(TimeoutError(),False,'failed'),
+                              ({'status_code':409,'body':'{"reason":"CHECKIN_ALREADY_CLAIMED"}'}, True,'already_done')):
+            out,calls,_=self.exercise(ok({'id':19}),ok({'enabled':True,'claimed_today':False}),ack,
+                                      ok({'enabled':True,'claimed_today':done}),ok({'id':19}))
+            self.assertEqual(out['status'],status)
+            self.assertEqual(calls.count(('GET',CHECKIN)),2)
+            self.assertNotIn('reward',out.get('metrics',{}))
+
+    def test_refresh_once_validate_same_identity_and_keep_verified_rotation_on_later_failure(self):
+        task=spec(); original=deepcopy(task)
+        new=ok({'access_token':'fixture-new','refresh_token':'fixture-rotated','expires_in':1800})
+        out,calls,transport=self.exercise({'status_code':401},new,ok({'id':19}),{'status_code':503},task=task)
+        self.assertEqual(out['status'],'failed'); self.assertEqual(calls,[('GET',PROFILE),('POST',REFRESH),('GET',PROFILE),('GET',CHECKIN)])
+        self.assertNotIn('Authorization',transport.call_args_list[1].args[2]); self.assertEqual(json.loads(transport.call_args_list[1].args[3]),{'refresh_token':'fixture-refresh'})
+        self.assertEqual(transport.call_args_list[2].args[2]['Authorization'],'Bearer fixture-new')
+        self.assertIn('fixture-rotated',json.dumps(out.pop('_renewed_state'))); self.assertNotIn('fixture-',json.dumps(out)); self.assertEqual(original,task)
+        for r in ({'status_code':401},ok({'id':20})):
+            out,calls,_=self.exercise({'status_code':401},new,r)
+            self.assertEqual(out['status'],'needs_login'); self.assertNotIn('_renewed_state',out)
+            self.assertNotIn(('GET',CHECKIN),calls)
+
+    def test_human_challenge_and_cross_origin_redirects_stop_before_writes(self):
+        for response,expected in (({'status_code':403,'body':'verify you are human'},'needs_verification'),
+                                   ({'status_code':401,'body':'{"reason":"TURNSTILE_REQUIRED"}'},'needs_verification'),
+                                   ({'status_code':302,'headers':{'Location':'https://unrelated.example/daily'}},'unsupported')):
+            out,calls,_=self.exercise(response)
+            self.assertEqual(out['status'],expected);self.assertEqual(calls,[('GET',PROFILE)])
+
+    def test_same_family_single_origin_and_no_guessed_hosts_or_amounts(self):
+        base='https://compatible.example'; task=spec(base,checkin_template='sub2api')
+        out,_,transport=self.exercise(ok({'id':19}),ok({'enabled':True,'claimed_today':True}),task=task)
+        self.assertEqual(out['status'],'already_done');self.assertNotIn('metrics',out)
+        self.assertTrue(all(urlsplit(c.args[1]).netloc=='compatible.example' for c in transport.call_args_list))
+        for other in ('https://xingchiapi.com.example','https://sibling.xingchiapi.com','https://xingchiapi.com:8443','http://xingchiapi.com'):
+            self.assertFalse(uses_api(spec(other)))
+        task['storage_state']['origins'][0]['origin']='https://sibling.example'
+        out,calls,_=self.exercise(task=task);self.assertEqual(out['status'],'needs_login');self.assertEqual(calls,[])
+        for value in (True,'NaN','1e-999999999','Infinity','1e+9999999','12345678901234567890',{},None):
+            self.assertIsNone(amount(value))
+
+    def test_missing_account_binding_never_renews_into_an_unknown_account_or_switches_complex_tasks(self):
+        task=spec(); local=task['storage_state']['origins'][0]['localStorage'];local.pop()
+        out,calls,_=self.exercise({'status_code':401},task=task)
+        self.assertEqual(out['status'],'needs_login');self.assertEqual(calls,[('GET',PROFILE)])
+        out,_,_=self.exercise(ok({'id':19}),ok({'enabled':True,'claimed_today':True}),task=task)
+        self.assertIn('auth_user',str(out['_renewed_state']))
+        self.assertFalse(uses_api(spec(steps=[{'action':'click','selector':'#one'},{'action':'click','selector':'#two'}])))
+
+    def test_expiry_between_profile_and_status_renews_once_never_replays_an_expired_claim(self):
+        auth=ok({'id':19}); expired={'status_code':401}; fresh=ok({'access_token':'other','refresh_token':'newer'})
+        out,calls,_=self.exercise(auth,expired,fresh,auth,ok({'enabled':True,'claimed_today':True}))
+        self.assertEqual(out['status'],'already_done');self.assertEqual(calls.count(('POST',REFRESH)),1)
+        out,calls,_=self.exercise(auth,ok({'enabled':True,'claimed_today':False}),expired)
+        self.assertEqual(out['status'],'needs_login');self.assertNotIn(('POST',REFRESH),calls)

@@ -1,0 +1,9 @@
+{% extends 'base.html' %}
+{% block title %}通知 · 签到助手{% endblock %}
+{% block content %}
+<a class="back-link" href="{{ url_for('index') }}">← 任务总览</a>
+<section class="page-heading"><div><h1>通知<span class="heading-dot">.</span></h1><p class="muted">签到异常或余额发生变化时会在这里提醒你。</p></div>
+{% if unread_notices and items %}<form method="post" action="{{ url_for('notifications_read') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="through" value="{{ items[0].id }}"><button class="button button-secondary">标记全部已读</button></form>{% endif %}</section>
+<details class="form-details"><summary>外部推送 · {{ '已开启' if has_webhook else '未开启' }}</summary><div class="details-content"><form method="post" action="{{ url_for('notifications_webhook') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><div class="field"><label for="webhook">HTTPS Webhook 地址</label><input id="webhook" name="webhook" type="password" autocomplete="off" maxlength="4096" placeholder="{{ '已保存，留空保留' if has_webhook else 'https://…' }}"><p class="field-help">向你指定的服务发送任务名称、异常或余额变化；不发送截图和登录凭据。</p></div><button class="button button-secondary">保存推送设置</button>{% if has_webhook %} <button class="button button-plain" name="remove" value="1">关闭外部推送</button>{% endif %}</form></div></details>
+{% if items %}<ul class="notice-list">{% for item in items %}<li><div><strong>{{ '余额变化' if item.kind == 'balance' else '签到异常' }} · {{ item.task_name }}</strong>{% if not item.seen %} <span class="badge badge-attention">未读</span>{% endif %}<p>{{ item.message }}</p></div><small>{{ item.time }}{% if item.delivery != 'off' %} · {{ {'pending':'待推送','sending':'推送中','sent':'已推送','failed':'推送未确认'}.get(item.delivery) }}{% endif %}</small></li>{% endfor %}</ul>{% else %}<div class="logs-empty"><p>还没有通知<span>相同异常连续出现时只提醒一次。</span></p></div>{% endif %}
+{% endblock %}

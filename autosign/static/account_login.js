@@ -40,7 +40,7 @@
       revision = result.revision;
       ready = result.ready === true;
       manual = result.manual_confirmation === true;
-      status.textContent = ready ? '登录已完成。请保存账号，进入签到验证。' : (manual ? '请在网站画面中完成登录，再勾选确认并保存会话。' : '请完成网站登录及验证。');
+      status.textContent = ready ? '已进入仪表盘。保存时会向网站核对账号。' : (manual ? '请在网站画面中完成登录，再勾选确认并保存会话。' : '请完成网站登录及验证。');
       failures = 0;
     } catch (error) {
       status.textContent = error.message || '暂时无法连接，请刷新画面或重新连接账号。';

@@ -20,6 +20,7 @@ from .storage import Store
 from .account_login import LoginError, LoginManager, credentials, website_credentials
 from .session_pairing import SessionPairingManager
 from .xingchi import task_spec as xingchi_spec
+from .checkin_api import uses_api
 from . import update_client
 
 
@@ -106,6 +107,7 @@ def create_app(overrides=None):
     app.extensions["session_pairings"] = session_pairings
     attempts = {}
     attempt_lock = threading.Lock()
+    probe_slot = threading.BoundedSemaphore(1)
 
     def csrf_token():
         if "csrf" not in session:
@@ -116,7 +118,8 @@ def create_app(overrides=None):
 
     @app.context_processor
     def inject_build_revision():
-        return {"build_revision": display_build_revision(app.config.get("BUILD_REVISION"))}
+        return {"build_revision": display_build_revision(app.config.get("BUILD_REVISION")),
+                "unread_notices": store.activity.unread() if session.get('authenticated') else 0}
 
     @app.before_request
     def protect():
@@ -157,6 +160,54 @@ def create_app(overrides=None):
     @app.get("/system/update")
     def system_update():
         return render_template("system_update.html")
+
+    @app.get('/notifications')
+    def notifications():
+        items = store.activity.inbox()
+        for item in items:
+            item['time'] = display_time(item['created'], app.config['DEFAULT_TIMEZONE'])
+        return render_template('notifications.html', items=items, has_webhook=store.activity.has_webhook())
+
+    @app.post('/notifications/read')
+    def notifications_read():
+        store.activity.mark_seen(request.form.get('through', 0, type=int))
+        return redirect(url_for('notifications'))
+
+    @app.post('/notifications/webhook')
+    def notifications_webhook():
+        value = request.form.get('webhook', '').strip()
+        try:
+            if request.form.get('remove') == '1' or value:
+                store.activity.set_webhook(None if request.form.get('remove') == '1' else value)
+            flash('通知设置已保存。', 'success')
+        except ValueError as exc:
+            flash(str(exc), 'error')
+        return redirect(url_for('notifications'))
+
+    @app.get('/runs/<int:run_id>/screenshot')
+    def run_screenshot(run_id):
+        raw = store.activity.image(run_id)
+        if raw is None:
+            abort(404)
+        return app.response_class(raw, mimetype='image/jpeg')
+
+    @app.post('/tasks/<int:task_id>/rule-templates')
+    def save_rule_template(task_id):
+        try:
+            key = store.rules.save(request.form.get('name', ''), store.spec(required_task(task_id)))
+            return {'id': key, 'url': url_for('rule_template', key=key)}, 201
+        except ValueError as exc:
+            return {'error': str(exc)}, 400
+
+    @app.route('/rule-templates/<int:key>', methods=['GET', 'POST'])
+    def rule_template(key):
+        rules = store.rules.get(key)
+        if rules is None:
+            abort(404)
+        if request.method == 'POST':
+            store.rules.remove(key)
+            return {'removed': True}
+        return {'rules': rules}
 
     @app.get("/system/update/status")
     def system_update_status():
@@ -267,7 +318,7 @@ def create_app(overrides=None):
             parsed = urlsplit(spec.get("url") or spec.get("start_url") or site.get("start_url", ""))
             # Query parameters may contain tokens; keep them off the dashboard.
             task["url"] = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
-            task["method"] = spec.get("method", "网页" if engine == "browser" else "站点")
+            task["method"] = '接口 · Sub2API' if uses_api(spec) else spec.get("method", "网页" if engine == "browser" else "站点")
             task["engine"] = engine
             task["site_name"] = site.get("name", "HTTP")
             task["edit_endpoint"] = "task_edit" if engine == "http" else "site_edit"
@@ -284,7 +335,7 @@ def create_app(overrides=None):
                     "登录状态已失效，更新账号会话后重新验证。" if status == "needs_login"
                     else "先在网站完成验证并更新会话，再重新验证签到。"
                 )
-                task["attention_label"] = "更新登录会话"
+                task["attention_label"] = "重新连接账号"
                 task["attention_url"] = url_for("site_edit", task_id=task["id"])
             elif status == "unsupported":
                 task["attention_hint"] = "当前执行方式或运行环境不支持此任务，请查看记录中的具体说明。"
@@ -660,6 +711,10 @@ def create_app(overrides=None):
                 "success_text": original.get("success_text", ""),
                 "already_done_text": original.get("already_done_text", ""),
                 "auto_success": bool(original.get("auto_success", not task)),
+                'checkin_template': original.get('checkin_template', 'auto'),
+                'authenticated_selector': original.get('authenticated_selector', ''),
+                'balance_selector': original.get('balance_selector', ''), 'reward_selector': original.get('reward_selector', ''),
+                'failure_screenshot': original.get('failure_screenshot', False),
                 "login_selector": original.get("login_selector", ""),
                 "verification_selector": original.get("verification_selector", ""),
                 "storage_state": "",
@@ -693,6 +748,8 @@ def create_app(overrides=None):
         if request.method == "POST" and process_post:
             for name in form:
                 form[name] = request.form.get(name, "")
+            form['checkin_template'] = request.form.get('checkin_template', original.get('checkin_template', 'auto'))
+            form['failure_screenshot'] = request.form.get('failure_screenshot') == 'on'
             # Scheduling is a separate step after a successful verification.
             form["enabled"] = bool(task.get("enabled", False))
             form["daily_time"] = request.form.get("daily_time", task.get("daily_time", "08:00"))
@@ -733,7 +790,7 @@ def create_app(overrides=None):
                     steps = ([{"action": "click",
                                "selector": "button:has-text(" + json.dumps(button_text, ensure_ascii=False) + ")",
                                "timeout_ms": 10000}] if button_text else json.loads(form["steps"] or "[]"))
-                    if not steps:
+                    if not steps and not uses_api({'engine': 'browser', 'start_url': start_url, 'checkin_template': form['checkin_template']}):
                         raise ValueError("请填写签到按钮文字，或在高级设置中填写页面步骤。")
                     upload = request.files.get("storage_state_file")
                     supplied_cookie = form["browser_cookie"].strip()
@@ -806,6 +863,9 @@ def create_app(overrides=None):
                         state = original.get("storage_state", {"cookies": [], "origins": []})
                         token_login = original.get("token_login")
                     spec = {"engine": "browser", "site_id": site_id,
+                            'checkin_template': form['checkin_template'], 'authenticated_selector': form['authenticated_selector'].strip(),
+                            'balance_selector': form['balance_selector'], 'reward_selector': form['reward_selector'],
+                            'failure_screenshot': form['failure_screenshot'],
                             "start_url": start_url,
                             "allowed_hosts": allowed_hosts,
                             "steps": steps, "storage_state": state,
@@ -865,6 +925,7 @@ def create_app(overrides=None):
         pending_login = account_login.pending(login_owner())
         return render_template("platform_form.html" if platform else "site_form.html", site=site, form=form, task=task, editing=bool(task),
                                engine=engine, error=error, has_session=has_session, flow_step=2,
+                               rule_choices=store.rules.choices() if engine == 'browser' else [],
                                pending_login=pending_login, quick_notice=quick_notice), 400 if error else 200
 
     @app.route("/sites/<site_id>/new", methods=["GET", "POST"])
@@ -884,7 +945,11 @@ def create_app(overrides=None):
         spec = store.spec(task)
         if spec.get("engine", "http") == "http":
             abort(404)
-        return task, SITES.get(spec.get("site_id"), {"name": "网站", "start_url": ""})
+        site = dict(SITES.get(spec.get("site_id"), {"name": "网站", "start_url": ""}))
+        if spec.get("engine") == "browser":
+            parsed = urlsplit(spec["start_url"])
+            site["start_url"] = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+        return task, site
 
     @app.route("/tasks/<int:task_id>/verify", methods=["GET", "POST"])
     def site_verify(task_id):
@@ -895,10 +960,30 @@ def create_app(overrides=None):
             flash("已开始验证，请稍候。" if accepted else "正在验证，请等待本次结果。", "success" if accepted else "info")
             return redirect(url_for("site_verify", task_id=task_id))
         verification = store.verification(task_id)
+        extension_session = (spec.get("engine") == "browser" and not site.get("password_login")
+                             and not spec.get("browser_login") and not spec.get("token_login")
+                             and bool(spec.get("storage_state", {}).get("origins")))
         return render_template("site_verify.html", task=task, site=site, verification=verification, flow_step=3,
-                               generic=bool(spec.get("browser_login")),
-                               needs_rule=spec.get("engine") == "browser" and not spec.get("steps"),
-                               auto_success=bool(spec.get("auto_success")))
+                               extension_session=extension_session,
+                               browser_task=spec.get('engine') == 'browser', api_mode=uses_api(spec),
+                               needs_rule=spec.get("engine") == "browser" and not uses_api(spec) and not spec.get("steps"),
+                               auto_success=not uses_api(spec) and bool(spec.get("auto_success")))
+
+    @app.post('/tasks/<int:task_id>/check-login')
+    def check_login(task_id):
+        from .browser_runner import run_browser
+        spec = store.spec(required_task(task_id))
+        if spec.get('engine') != 'browser':
+            abort(404)
+        if not probe_slot.acquire(blocking=False):
+            flash('已有登录检查正在进行，请稍后再试。', 'info')
+        else:
+            try:
+                result = run_browser(spec, allow_private=app.config['ALLOW_PRIVATE_TARGETS'], probe=True)
+                flash(result['message'], 'success' if result['ok'] else 'warning')
+            finally:
+                probe_slot.release()
+        return redirect(url_for('site_verify', task_id=task_id))
 
     @app.get("/tasks/<int:task_id>/verification-status")
     def site_verification_status(task_id):

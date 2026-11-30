@@ -52,11 +52,12 @@ def website_credentials(username, password):
 
 
 def connection_config(spec):
+    from .checkin_api import uses_api
     spec = validate_browser_spec(spec)
     if "browser_login" not in spec:
         raise LoginError("请填写网站登录页地址。")
     return {"start_url": spec["start_url"], "login_url": spec["browser_login"]["url"],
-            "allowed_hosts": spec["allowed_hosts"]}
+            "allowed_hosts": spec["allowed_hosts"], 'verify_profile': uses_api(spec)}
 
 
 def website_request_allowed(method, url, config):
@@ -242,9 +243,14 @@ class LoginWindow:
         if action == "frame":
             return self.frame()
         if action == "finish":
-            if self.config:
-                return {"state": self.website_state()}
-            return {"state": authenticated_state(self.context.storage_state(), self.page.url)}
+            state = self.website_state() if self.config else authenticated_state(self.context.storage_state(), self.page.url)
+            if not self.config or self.config.get('verify_profile'):
+                from .checkin_api import run_api
+                proof = run_api({'engine':'browser', 'checkin_template':'sub2api', 'storage_state':state,
+                                 'start_url':self.config['start_url'] if self.config else ORIGIN + '/dashboard'}, probe=True)
+                if proof['status'] != 'success':
+                    raise LoginError('网站的账号接口还未确认当前登录，请在官网确认账号后重试。')
+            return {'state': state}
         if payload.get("revision") != self.revision:
             raise LoginError("画面已更新，请在最新画面中操作。")
         if self.logged_in():

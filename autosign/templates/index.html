@@ -33,9 +33,10 @@
       <div class="task-card-heading"><div class="task-icon" aria-hidden="true">{{ task.name[:1] }}</div><div class="task-identity"><h3 title="{{ task.name }}">{{ task.name }}</h3><p class="task-url" title="{{ task.url.split('?')[0] }}">{% if task.site_name %}<span class="task-site-name">{{ task.site_name }}</span> · {% endif %}{{ task.url.split('?')[0] }}</p></div>{% if task.attention %}<span class="badge badge-attention">待处理</span>{% endif %}<span class="badge {% if task.enabled %}badge-active{% else %}badge-muted{% endif %}">{{ '已启用' if task.enabled else '已暂停' }}</span></div>
       <div class="task-schedule"><span>每天 <strong>{{ task.daily_time }}</strong><span class="timezone">{{ task.timezone }}</span></span><span class="method-tag">{{ task.method }}</span></div>
       <div class="task-result">
-        {% if task.last_run %}<span class="result-label status-{{ task.last_run.status }}"><span class="result-dot"></span>{{ status_labels.get(task.last_run.status, '待确认') }}</span><span class="task-result-time">{{ task.last_run.started_display }}</span><p>{{ task.last_run.message }}</p>
+        {% if task.last_run %}<span class="result-label status-{{ task.last_run.status }}"><span class="result-dot"></span>{{ status_labels.get(task.last_run.status, '待确认') }}</span><span class="task-result-time">{{ task.last_run.started_display }}</span><p title="{{ task.last_run.message }}">{{ task.last_run.message }}</p>
         {% else %}<span class="result-label status-idle"><span class="result-dot"></span>等待首次执行</span><p>可以立即执行一次，确认签到配置。</p>{% endif %}
-        {% if task.attention %}<div class="task-guidance"><p>{{ task.attention_hint }}</p><a href="{{ task.attention_url }}">{{ task.attention_label }} <span aria-hidden="true">→</span></a></div>{% endif %}
+        {% with run=task.last_run %}{% include '_run_amounts.html' %}{% endwith %}
+        {% if task.attention %}<div class="task-guidance"><p title="{{ task.attention_hint }}">{{ task.attention_hint }}</p><a href="{{ task.attention_url }}">{{ task.attention_label }} <span aria-hidden="true">→</span></a></div>{% endif %}
       </div>
       <div class="next-run"><span>下次执行</span><span>{{ task.next_run_display if task.enabled else '任务已暂停' }}</span></div>
       <div class="task-actions">
@@ -60,7 +61,7 @@
 <section class="logs-section" aria-labelledby="logs-title">
   <div class="section-heading"><h2 id="logs-title">最近执行</h2><span class="muted small">记录时区：{{ log_timezone|default('Asia/Shanghai') }}</span></div>
   {% if logs %}
-  <div class="table-wrap"><table><thead><tr><th>任务</th><th>结果</th><th>执行时间</th><th>耗时</th><th>说明</th></tr></thead><tbody>{% for log in logs %}<tr><td class="table-task">{{ log.task_name }}</td><td><span class="result-label status-{{ log.status }}"><span class="result-dot"></span>{{ status_labels.get(log.status, '待确认') }}</span></td><td class="nowrap">{{ log.started_display }}</td><td class="nowrap">{{ ('%.2f'|format(log.duration_ms / 1000)) ~ ' 秒' if log.duration_ms is not none else '—' }}</td><td class="log-message">{{ log.message }}</td></tr>{% endfor %}</tbody></table></div>
+    <div class="table-wrap"><table><thead><tr><th>任务</th><th>结果</th><th>执行时间</th><th>耗时</th><th>说明</th></tr></thead><tbody>{% for log in logs %}<tr><td class="table-task">{{ log.task_name }}</td><td><span class="result-label status-{{ log.status }}"><span class="result-dot"></span>{{ status_labels.get(log.status, '待确认') }}</span></td><td class="nowrap">{{ log.started_display }}</td><td class="nowrap">{{ ('%.2f'|format(log.duration_ms / 1000)) ~ ' 秒' if log.duration_ms is not none else '—' }}</td><td class="log-message">{{ log.message }}{% with run=log %}{% include '_run_amounts.html' %}{% endwith %}{% if log.has_image %}<a href="{{ url_for('run_screenshot', run_id=log.id) }}" target="_blank" rel="noopener">查看失败截图 ↗</a>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
   {% else %}<div class="logs-empty"><span class="log-empty-icon" aria-hidden="true">≡</span><p>还没有执行记录<span>任务执行后，会在这里显示结果。</span></p></div>{% endif %}
 </section>
 {% endblock %}

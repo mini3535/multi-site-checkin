@@ -528,6 +528,43 @@ class SiteAppTests(unittest.TestCase):
         self.assertNotIn('class="task-guidance"', page)
         self.assertIn("等待执行", page)
 
+    def test_expired_browser_session_offers_reconnect_instead_of_repeated_verification(self):
+        task_id = self.create_browser(login_selector='', verification_selector='',
+                                      start_url='https://example.com/daily?token=private-link-value#private-fragment')
+        self.store.enqueue_manual(task_id)
+        run, task = self.store.claim_next()
+        self.store.finish(run['id'], {
+            'ok': False, 'status': 'needs_login', 'message': '网站要求重新登录。',
+            'duration_ms': 500, 'status_code': None,
+        }, task_snapshot=task)
+        page = self.client.get(f'/tasks/{task_id}/verify').get_data(as_text=True)
+        self.assertIn('重新连接账号 →', page)
+        self.assertIn('再用扩展重新连接这个任务', page)
+        self.assertNotIn('网站要求重新登录。', page)
+        self.assertNotIn('>重新验证签到</button>', page)
+        self.assertNotIn('输入网站账号和密码重新连接', page)
+        self.assertIn('href="https://example.com/daily"', page)
+        self.assertNotIn('private-link-value', page)
+        self.assertNotIn('private-fragment', page)
+        self.assertFalse(self.store.get_task(task_id)['enabled'])
+        dashboard = self.client.get('/').get_data(as_text=True)
+        self.assertIn('重新连接账号', dashboard)
+        self.assertIn(f'/tasks/{task_id}/site-edit', dashboard)
+
+    def test_non_browser_account_reconnect_does_not_require_an_extension(self):
+        task_id = self.create_enshan()
+        self.store.enqueue_manual(task_id)
+        run, task = self.store.claim_next()
+        self.store.finish(run['id'], {
+            'ok': False, 'status': 'needs_login', 'message': '请重新登录。',
+            'duration_ms': 1, 'status_code': None,
+        }, task_snapshot=task)
+        page = self.client.get(f'/tasks/{task_id}/verify').get_data(as_text=True)
+        self.assertIn('重新连接账号 →', page)
+        self.assertIn('请返回账号设置重新连接此网站账号', page)
+        self.assertNotIn('再用扩展重新连接这个任务', page)
+        self.assertIn('请重新登录。', page)
+
 
 class SiteStoreTests(unittest.TestCase):
     def setUp(self):

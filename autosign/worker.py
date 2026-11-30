@@ -19,10 +19,12 @@ class Worker:
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="autosign-request")
         self.pending = set()
         self.last_tick = 0
+        self.notice_thread = threading.Thread(target=self.notify_loop, name='autosign-notices', daemon=True)
 
     def start(self):
         self.store.recover_runs()
         self.thread.start()
+        self.notice_thread.start()
 
     def healthy(self):
         return self.thread.is_alive() and time.monotonic() - self.last_tick < 30
@@ -30,21 +32,29 @@ class Worker:
     def stop(self):
         self.stop_event.set()
         self.thread.join(timeout=5)
+        self.notice_thread.join(timeout=14)
         self.pool.shutdown(wait=True, cancel_futures=False)
 
     def execute(self, run, task):
         try:
             result = self.runner(self.store.spec(task), allow_private=self.allow_private)
-            refreshed = result.pop("_storage_state", None)
-            if refreshed is not None and result.get("ok"):
-                try:
-                    self.store.refresh_session(task, refreshed)
-                except Exception:
-                    logger.error("Browser session refresh failed; check the task before its next run.")
         except Exception:
             # Exception strings may contain credentials. Store only a fixed message.
             result = {"ok": False, "status_code": None, "message": "执行异常，请检查任务配置。", "duration_ms": 0}
         self.store.finish(run["id"], result, task_snapshot=task)
+
+    def notify_loop(self):
+        next_cleanup = time.monotonic() + 3600
+        while not self.stop_event.wait(3):
+            try:
+                if not maintenance():
+                    if time.monotonic() >= next_cleanup:
+                        with self.store.connect() as db:
+                            self.store.activity.expire(db)
+                        next_cleanup = time.monotonic() + 3600
+                    self.store.activity.send_next()
+            except Exception:
+                logger.error('Could not process the notification inbox.')
 
     def loop(self):
         while not self.stop_event.is_set():

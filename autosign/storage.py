@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -9,6 +10,9 @@ from zoneinfo import ZoneInfo
 from cryptography.fernet import Fernet, InvalidToken
 
 from .schedule import next_run, stamp, utcnow
+from .activity import Activity, SCHEMA
+from .checkin_api import metrics
+from . import rule_library
 
 
 class Store:
@@ -17,6 +21,8 @@ class Store:
         root.mkdir(parents=True, exist_ok=True)
         self.path = root / "autosign.db"
         self.cipher = Fernet(key.encode() if isinstance(key, str) else key)
+        self.activity = Activity(self)
+        self.rules = rule_library.RuleLibrary(self)
         with self.connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -44,14 +50,18 @@ class Store:
                 CREATE INDEX IF NOT EXISTS runs_recent ON runs(id DESC);
             """)
             # Additive migration keeps existing installations and task history.
+            db.executescript(SCHEMA)
+            db.execute(rule_library.SCHEMA)
             for table, column, declaration in (
                 ("tasks", "config_revision", "INTEGER NOT NULL DEFAULT 1"),
                 ("tasks", "verified_revision", "INTEGER"),
                 ("runs", "config_revision", "INTEGER"),
+                ("runs", "reward", "TEXT"), ("runs", "balance_before", "TEXT"), ("runs", "balance_after", "TEXT"),
             ):
                 columns = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
                 if column not in columns:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+            self.activity.expire(db)
         os.chmod(self.path, 0o600)
         # Fail clearly if a persistent database is opened with a different key.
         for task in self.list_tasks():
@@ -161,8 +171,8 @@ class Store:
             task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             if not task:
                 return {"ready": False, "run": None}
-            last = db.execute("SELECT * FROM runs WHERE task_id=? AND config_revision=? ORDER BY id DESC LIMIT 1",
-                              (task_id, task["config_revision"])).fetchone()
+            last = db.execute('SELECT r.*,EXISTS(SELECT 1 FROM run_images i WHERE i.run_id=r.id AND i.expires>?) AS has_image FROM runs r WHERE task_id=? AND config_revision=? ORDER BY r.id DESC LIMIT 1',
+                              (stamp(), task_id, task['config_revision'])).fetchone()
             if last is None:
                 # A replaced account can still have an older request finishing.
                 # Show that pending work until it releases the per-task queue.
@@ -183,6 +193,7 @@ class Store:
 
     def delete_task(self, task_id):
         with self.connect() as db:
+            db.execute('DELETE FROM run_images WHERE run_id IN (SELECT id FROM runs WHERE task_id=?)', (task_id,))
             db.execute("UPDATE runs SET status='interrupted',finished_at=?,message='任务已删除，取消等待执行。' WHERE task_id=? AND status='queued'", (stamp(), task_id))
             db.execute("DELETE FROM tasks WHERE id=?", (task_id,))
 
@@ -235,8 +246,13 @@ class Store:
             status = "failed"
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("UPDATE runs SET status=?,finished_at=?,message=?,duration_ms=?,status_code=? WHERE id=?", (status, stamp(), result["message"], result["duration_ms"], result.get("status_code"), run_id))
+            values = metrics(result.get('metrics'))
+            db.execute('UPDATE runs SET status=?,finished_at=?,message=?,duration_ms=?,status_code=?,reward=?,balance_before=?,balance_after=? WHERE id=?',
+                       (status, stamp(), result['message'], result['duration_ms'], result.get('status_code'),
+                        values.get('reward'), values.get('balance_before'), values.get('balance_after'), run_id))
             run = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+            if run:
+                self.activity.record(db, run, values, task_snapshot, result)
             if run and run["kind"] == "manual" and status in {"success", "already_done"}:
                 db.execute("UPDATE tasks SET verified_revision=config_revision WHERE id=? AND config_revision=?",
                            (run["task_id"], run["config_revision"]))
@@ -247,9 +263,21 @@ class Store:
                     # An old browser run may finish after the administrator has
                     # replaced its credentials and enabled the updated task.
                     db.execute("UPDATE tasks SET enabled=0 WHERE id=(SELECT task_id FROM runs WHERE id=?) AND sealed_spec=?", (run_id, task_snapshot["sealed_spec"]))
+            state = result.get('_renewed_state') or (result.get('_storage_state') if result.get('ok') else None)
+            if task_snapshot and state is not None:
+                try:
+                    self._refresh_session(db, task_snapshot, state)
+                except (TypeError, ValueError):
+                    # A site's new storage may no longer contain the configured login key.
+                    # Keep the previous session and, crucially, commit the known claim result.
+                    logging.getLogger(__name__).warning('New browser state could not be saved for run %s.', run_id)
             db.execute("DELETE FROM runs WHERE id NOT IN (SELECT id FROM runs ORDER BY id DESC LIMIT 1000) AND status NOT IN ('queued','running')")
 
     def refresh_session(self, task_snapshot, state):
+        with self.connect() as db:
+            self._refresh_session(db, task_snapshot, state)
+
+    def _refresh_session(self, db, task_snapshot, state):
         spec = self.spec(task_snapshot)
         if spec.get("engine") != "browser":
             return
@@ -257,14 +285,13 @@ class Store:
         spec["storage_state"] = state
         spec = validate_browser_spec(spec, allow_private=True)
         sealed = self.cipher.encrypt(json.dumps(spec, ensure_ascii=False).encode()).decode()
-        with self.connect() as db:
-            # An administrator may replace the session while a request is running.
-            db.execute("UPDATE tasks SET sealed_spec=? WHERE id=? AND sealed_spec=?",
-                       (sealed, task_snapshot["id"], task_snapshot["sealed_spec"]))
+        # An administrator may replace the session while a request is running.
+        db.execute("UPDATE tasks SET sealed_spec=? WHERE id=? AND sealed_spec=?",
+                   (sealed, task_snapshot["id"], task_snapshot["sealed_spec"]))
 
     def recent_runs(self, limit=100):
         with self.connect() as db:
-            return [dict(r) for r in db.execute("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,))]
+            return [dict(r) for r in db.execute('SELECT r.*,EXISTS(SELECT 1 FROM run_images i WHERE i.run_id=r.id AND i.expires>?) AS has_image FROM runs r ORDER BY r.id DESC LIMIT ?', (stamp(), limit))]
 
     def latest_runs(self):
         with self.connect() as db:
@@ -273,4 +300,7 @@ class Store:
 
     def recover_runs(self):
         with self.connect() as db:
-            db.execute("UPDATE runs SET status='interrupted',finished_at=?,message='服务重启，执行结果未知。请确认网站状态后手动重试。' WHERE status IN ('queued','running')", (stamp(),))
+            db.execute("UPDATE notices SET delivery='failed' WHERE delivery='sending'")
+            rows = db.execute("UPDATE runs SET status='interrupted',finished_at=?,message='服务重启，执行结果未知。请确认网站状态后手动重试。' WHERE status IN ('queued','running') RETURNING *", (stamp(),)).fetchall()
+            for row in rows:
+                self.activity.record(db, row, {}, None, {})

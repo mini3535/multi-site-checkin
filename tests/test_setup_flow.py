@@ -132,7 +132,11 @@ class SetupFlowTests(unittest.TestCase):
                 self.finish(task_id, status)
                 self.assertFalse(self.store.verification(task_id)["ready"])
                 page = self.client.get(f"/tasks/{task_id}/verify").get_data(as_text=True)
-                self.assertIn("更新账号或规则", page)
+                if status in ("needs_login", "needs_verification"):
+                    self.assertIn("重新连接账号 →", page)
+                    self.assertNotIn(">重新验证签到</button>", page)
+                else:
+                    self.assertIn("更新账号或规则", page)
                 self.assertNotIn("下一步：每天自动执行", page)
                 self.assertNotIn(SECRET, page)
 

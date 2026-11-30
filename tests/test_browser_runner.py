@@ -180,7 +180,35 @@ class MockWebsite(BaseHTTPRequestHandler):
             self.send_header('Location', f'http://localhost:{self.server.server_port}/leak')
             self.end_headers()
             return
+        if self.path == '/expired-session':
+            self.send_response(302)
+            self.send_header('Location', '/auth/login?token=fixture-secret')
+            self.end_headers()
+            return
+        if self.path == '/refresh-rejected':
+            self.send_response(401)
+            self.end_headers()
+            return
         pages = {
+            '/auth/login?token=fixture-secret': '<input type="email"><input type="password"><button id="sign" onclick="fetch(\'/api/sign\',{method:\'POST\'})">Sign In</button><p>今日已签到</p>',
+            '/refreshing': '<script>history.replaceState(null,"","/#/login?token=fixture-secret");setTimeout(()=>location.replace("/checkin"),250)</script><input type="password">',
+            '/account-proof': '<a href="/logout">退出登录</a><button id="sign" onclick="fetch(\'/api/sign\',{method:\'POST\'})">签到</button><script>fetch("/api/sign",{method:"POST"})</script>',
+            '/public-guide': '<p>退出登录</p><input type="password" value="fixture-hidden"><p>今日已签到</p>',
+            '/forum-reward': '''<span id="balance">1,210.50 积分</span><span id="reward"></span><p id="result"></p>
+                <button id="sign" onclick="fetch('/api/sign',{method:'POST'}).then(()=>{balance.textContent='1,212 积分';reward.textContent='+1.50 积分';result.textContent='签到成功'})">签到</button>''',
+            '/spa-expired': '<script>history.replaceState(null,"","/#/login?token=fixture-secret")</script><input type="password">',
+            '/login.php': '<input type="password"><p>今日已签到</p>',
+            '/sign-expired': '<button id="sign" onclick="location.replace(\'/auth/login?token=fixture-secret\')">签到</button>',
+            '/sign-unauthorized': '<button id="sign" onclick="location.replace(\'/unauthorized\')">签到</button>',
+            '/settings-password': '<input type="password"><p>今日已签到</p>',
+            '/hidden-login': '<iframe hidden src="/auth/login?token=fixture-secret"></iframe><p>今日已签到</p>',
+            '/challenge-widget': '<iframe src="/challenge"></iframe><p>今日已签到</p>',
+            '/unrelated-401': '<script>fetch("/refresh-rejected")</script><p>今日已签到</p>',
+            '/iframe-401': '<iframe src="/unauthorized"></iframe><p>今日已签到</p>',
+            '/challenge': '<title>Just a moment...</title><form id="challenge-form">Checking your browser</form><p>今日已签到</p>',
+            '/login?workflow=1': '<input id="password" type="password"><button id="sign" onclick="location.replace(\'/checkin\')">Sign In</button>',
+            '/login?workflow=rejected': '<input id="password" type="password"><button id="sign" onclick="fetch(\'/session-login\',{method:\'POST\'})">Sign In</button><p>今日已签到</p>',
+            '/unauthorized': '<p>Authentication required</p><p>今日已签到</p>',
             '/embedded': "<h1>每日签到</h1><iframe src='/checkin'></iframe>",
             '/nested': "<iframe src='/embedded'></iframe>",
             '/delayed-frame': "<div id='slot'></div><script>setTimeout(()=>document.querySelector('#slot').innerHTML=\"<iframe src='/checkin'></iframe>\",250)</script>",
@@ -217,8 +245,9 @@ class MockWebsite(BaseHTTPRequestHandler):
         pages['/profile-token-checkin'] = pages['/token-checkin'].replace(
             "localStorage.getItem('access_token') || localStorage.getItem('site_token')",
             "JSON.parse(localStorage.getItem('auth_user') || '{}').id === 7 ? localStorage.getItem('auth_token') : null")
+        pages['/challenge-403'] = pages['/challenge']
         body = ('<!doctype html><meta charset="utf-8">' + pages.get(self.path, '<p>页面</p>')).encode()
-        self.send_response(200)
+        self.send_response({'/challenge-403': 403, '/unauthorized': 401}.get(self.path, 200))
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
@@ -427,6 +456,107 @@ class BrowserIntegrationTests(unittest.TestCase):
                 self.assertEqual(result['status'], status, result)
                 self.assertFalse(result['ok'])
                 self.assertEqual(MockWebsite.posts, 0)
+
+    def test_generic_expired_sessions_and_challenges_override_success_and_never_click(self):
+        for path, expected in (('/expired-session', 'needs_login'),
+                               ('/spa-expired', 'needs_login'),
+                               ('/login.php', 'needs_login'),
+                               ('/unauthorized', 'needs_login'),
+                               ('/challenge', 'needs_verification'),
+                               ('/challenge-403', 'needs_verification')):
+            with self.subTest(path=path):
+                spec = self.spec(path)
+                spec.update(login_selector='', verification_selector='', auto_success=True)
+                spec['steps'][0]['timeout_ms'] = 500
+                result = run_browser(spec, allow_private=True)
+                self.assertEqual(result['status'], expected, result)
+                self.assertFalse(result['ok'])
+                self.assertEqual(MockWebsite.posts, 0)
+                self.assertNotIn('fixture-secret', json.dumps(result))
+                self.assertNotIn('_storage_state', result)
+
+    def test_login_redirect_after_click_is_not_reported_as_a_successful_checkin(self):
+        for path in ('/sign-expired', '/sign-unauthorized'):
+            with self.subTest(path=path):
+                spec = self.spec(path)
+                spec.update(login_selector='', verification_selector='')
+                result = run_browser(spec, allow_private=True)
+                self.assertEqual(result['status'], 'needs_login', result)
+                self.assertEqual(MockWebsite.posts, 0)
+                self.assertNotIn('fixture-secret', json.dumps(result))
+
+    def test_status_only_workflow_cannot_use_success_text_on_a_login_screen(self):
+        spec = self.spec('/expired-session')
+        spec.update(login_selector='', verification_selector='', steps=[],
+                    success_text='今日已签到', already_done_text='')
+        result = run_browser(spec, allow_private=True)
+        self.assertEqual(result['status'], 'needs_login', result)
+        self.assertEqual(MockWebsite.posts, 0)
+
+    def test_login_only_never_clicks_or_posts_and_public_help_text_is_not_proof(self):
+        for path, expected in (('/account-proof','success'),('/public-guide','failed')):
+            result = run_browser(self.spec(path), allow_private=True, probe=True)
+            self.assertEqual(result['status'], expected, result)
+            self.assertEqual(MockWebsite.posts, 0)
+            self.assertNotIn('_storage_state', result)
+
+    def test_opt_in_failure_screenshot_is_real_jpeg_and_success_never_captures(self):
+        from autosign.evidence import image_bytes
+        spec = self.spec('/missing-button'); spec['failure_screenshot'] = True
+        spec['steps'][0]['timeout_ms'] = 500
+        result = run_browser(spec, allow_private=True)
+        self.assertEqual(result['status'],'failed')
+        self.assertGreater(len(image_bytes(result.get('_image')) or b''), 500)
+        spec = self.spec('/already'); spec['failure_screenshot'] = True
+        self.assertNotIn('_image', run_browser(spec, allow_private=True))
+
+    def test_forum_rule_can_read_only_designated_actual_reward_and_balance(self):
+        spec = self.spec('/forum-reward')
+        spec.update(balance_selector='#balance', reward_selector='#reward')
+        result = run_browser(spec, allow_private=True)
+        self.assertEqual(result['status'], 'success', result)
+        self.assertEqual(result['metrics'], {'balance_before':'1210.5','balance_after':'1212','reward':'1.5'})
+        self.assertEqual(MockWebsite.posts, 1)
+        spec = self.spec('/already'); spec.update(balance_selector='p', reward_selector='p')
+        result = run_browser(spec, allow_private=True)
+        self.assertEqual(result['status'], 'already_done'); self.assertNotIn('metrics', result)
+
+    def test_inferred_login_allows_normal_refresh_before_declaring_session_expired(self):
+        spec = self.spec('/refreshing')
+        spec.update(login_selector='', verification_selector='')
+        result = run_browser(spec, allow_private=True)
+        self.assertEqual(result['status'], 'success', result)
+        self.assertEqual(MockWebsite.posts, 1)
+
+    def test_password_settings_hidden_login_and_unrelated_401_are_not_expired_sessions(self):
+        for path in ('/settings-password#login', '/hidden-login', '/challenge-widget', '/unrelated-401', '/iframe-401'):
+            with self.subTest(path=path):
+                spec = self.spec(path)
+                spec.update(login_selector='', verification_selector='')
+                result = run_browser(spec, allow_private=True)
+                self.assertEqual(result['status'], 'already_done', result)
+                self.assertEqual(MockWebsite.posts, 0)
+
+    def test_explicit_login_workflow_can_fill_and_submit_login_form(self):
+        spec = self.spec('/login?workflow=1')
+        spec.update(login_selector='', verification_selector='')
+        spec['steps'] = [{'action': 'fill', 'selector': '#password', 'value': 'fixture-password'},
+                         {'action': 'click', 'selector': '#sign'},
+                         {'action': 'click', 'selector': '#sign'}]
+        result = run_browser(spec, allow_private=True)
+        self.assertEqual(result['status'], 'success', result)
+        self.assertEqual(MockWebsite.posts, 1)
+
+    def test_rejected_scripted_login_is_not_submitted_twice_or_treated_as_checked_in(self):
+        spec = self.spec('/login?workflow=rejected')
+        spec.update(login_selector='', verification_selector='')
+        spec['steps'] = [{'action': 'fill', 'selector': '#password', 'value': 'fixture-password'},
+                         {'action': 'click', 'selector': '#sign'},
+                         {'action': 'click', 'selector': '#sign', 'timeout_ms': 500}]
+        result = run_browser(spec, allow_private=True)
+        self.assertEqual(result['status'], 'needs_login', result)
+        self.assertEqual(MockWebsite.posts, 1)
+        self.assertNotIn('_storage_state', result)
 
     def test_exact_text_required_and_generic_sentence_is_not_success(self):
         spec = self.spec('/wordtrap')

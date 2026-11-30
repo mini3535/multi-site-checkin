@@ -20,6 +20,8 @@ import time
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from .runner import _normalize_url, _resolve, _TargetBlocked
+from .checkin_api import API_MESSAGES, amount, metrics, uses_api
+from .evidence import capture, image_bytes
 
 MAX_RUN_SECONDS = 90
 MAX_PAYLOAD_BYTES = 600 * 1024
@@ -28,7 +30,7 @@ STATUSES = {"success", "already_done", "needs_login", "needs_verification", "uns
 MESSAGES = {
     "success": "网页签到成功条件已满足。",
     "already_done": "网页显示今日已签到，无需重复执行。",
-    "needs_login": "登录已失效，请重新连接网站账号，或更新 Cookie、Token 或完整会话。",
+    "needs_login": "网站要求重新登录。请重新连接此账号，再验证签到。",
     "needs_verification": "网站要求人工验证，请在本机完成后更新会话。",
     "unsupported": "浏览器环境不可用，请按部署说明安装 Playwright 和 Chromium。",
     "failed": "网页步骤或成功条件未满足，请检查登录状态、选择器和允许的域名。",
@@ -210,8 +212,13 @@ def validate_browser_spec(spec, allow_private=False):
     auto_success = spec.get("auto_success", False)
     if type(auto_success) is not bool:
         raise ValueError("自动识别签到结果设置无效。")
+    template = spec.get('checkin_template', 'auto')
+    if template not in ('auto', 'page', 'sub2api'):
+        raise ValueError('请选择有效的签到模板。')
+    if template == 'sub2api' and (urlsplit(start_url).scheme != 'https' or urlsplit(start_url).port not in (443, None)):
+        raise ValueError('接口模板仅支持本站的标准 HTTPS 地址。')
     success = _text(spec.get("success_text", ""), "签到成功的完整文字",
-                    required=not auto_success, limit=256)
+                    required=not auto_success and not uses_api({**spec, 'engine': 'browser', 'start_url': start_url}), limit=256)
     already = _text(spec.get("already_done_text", ""), "今日已签到的完整文字", limit=256)
     if already and already == success:
         raise ValueError("签到成功和今日已签到的文字需不同，以便区分执行结果。")
@@ -222,6 +229,18 @@ def validate_browser_spec(spec, allow_private=False):
             "verification_selector": _text(spec.get("verification_selector", ""), "人工验证选择器")}
     if auto_success:
         normalized["auto_success"] = True
+    if template != 'auto':
+        normalized['checkin_template'] = template
+    marker = _text(spec.get('authenticated_selector', ''), '已登录标记')
+    if marker:
+        normalized['authenticated_selector'] = marker
+    for key, label in (('balance_selector', '余额元素'), ('reward_selector', '本次收益元素')):
+        if selector := _text(spec.get(key, ''), label):
+            normalized[key] = selector
+    if type(spec.get('failure_screenshot', False)) is not bool:
+        raise ValueError('失败截图设置无效。')
+    if spec.get('failure_screenshot'):
+        normalized['failure_screenshot'] = True
     if "token_login" in spec:
         from .browser_auth import normalize_token, storage_key, token_entry
         login = spec["token_login"]
@@ -366,7 +385,7 @@ def _kill_browser_tree(process):
         process.kill()
 
 
-def _run_browser_in_process(spec, allow_private=False):
+def _run_browser_in_process(spec, allow_private=False, probe=False):
     try:
         from playwright.sync_api import sync_playwright, TimeoutError as BrowserTimeout, Error as BrowserError
     except ImportError:
@@ -425,12 +444,56 @@ def _run_browser_in_process(spec, allow_private=False):
                 return True
         return False
 
-    def page_status(page, before=False):
-        # Verification and login always take precedence over success-like text.
-        scopes = visible_scopes(page)
+    def page_amount(page, key):
+        selector = spec.get(key)
+        if selector:
+            try:
+                from .browser_auth import origin
+                scopes = [s for s in visible_scopes(page) if s.url.startswith(('http://', 'https://'))
+                          and origin(s.url) == origin(spec['start_url'])]
+                targets = visible_matches(scopes, selector)
+                if len(targets) == 1:
+                    text = targets[0].inner_text(timeout=timeout(600)).strip()
+                    match = re.fullmatch(r'[$¥￥]?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:积分|金币|点|元|USD|CNY)?', text, re.ASCII)
+                    if match:
+                        return amount(match[1].replace(',', ''))
+            except (BrowserError, ValueError, TimeoutError):
+                pass  # Optional metrics cannot invalidate a confirmed check-in.
+        return None
+
+    def is_login_route(url):
+        parsed = urlsplit(url)
+        paths = [parsed.path]
+        if parsed.fragment.startswith(("/", "!/")):
+            paths.append(parsed.fragment.lstrip("!").split("?", 1)[0])
+        return any(re.search(r"(?:^|/)(?:log-?in|sign-?in)(?:\.(?:php|aspx?|html?))?/?$",
+                             path, re.IGNORECASE) for path in paths)
+
+    fill_selectors = [step["selector"] for step in spec["steps"] if step["action"] == "fill"]
+    login_submit_index = -1
+    if fill_selectors:
+        last_fill = max(index for index, step in enumerate(spec["steps"]) if step["action"] == "fill")
+        login_submit_index = next((index for index, step in enumerate(spec["steps"])
+                                   if index > last_fill and step["action"] == "click"), last_fill)
+
+    unauthorized_document = None
+
+    def access_status(scopes):
         for key, status in (("verification_selector", "needs_verification"), ("login_selector", "needs_login")):
             if spec[key] and visible_matches(scopes, spec[key]):
-                return status
+                return status, False
+        if scopes:
+            main = scopes[0]
+            if (main.title().strip().casefold() in {"just a moment...", "just a moment…", "checking your browser..."}
+                    and main.locator('#challenge-running:visible, #challenge-stage:visible, form#challenge-form:visible').count()):
+                return "needs_verification", True
+            if main.url.partition("#")[0] == unauthorized_document:
+                return "needs_login", False
+            if is_login_route(main.url) and main.locator('input[type="password"]:visible').count():
+                return "needs_login", True
+        return None, False
+
+    def checkin_status(page, scopes, before):
         if visible_text(scopes, spec["already_done_text"]):
             return "already_done"
         if spec.get("auto_success"):
@@ -455,7 +518,45 @@ def _run_browser_in_process(spec, allow_private=False):
             from .xingchi import DONE_SELECTOR
             if page.locator(DONE_SELECTOR).first.is_visible():
                 return "already_done" if before else "success"
+        if not before and visible_text(scopes, spec["success_text"]):
+            return "success"
         return None
+
+    def inspect_page(page, scopes, step_index):
+        status, inferred = access_status(scopes)
+        if status:
+            if (inferred and status == "needs_login" and step_index is not None
+                    and step_index <= login_submit_index):
+                main = scopes[0]
+                password = main.locator('input[type="password"]:visible')
+                if any(main.locator(selector).and_(password).count() for selector in fill_selectors):
+                    return None, False
+            return status, inferred
+        return checkin_status(page, scopes, before=step_index is not None), False
+
+    def wait_for_page(page, until, step_index=None):
+        step = spec["steps"][step_index] if step_index is not None else None
+        while True:
+            scopes = visible_scopes(page)
+            status, inferred = inspect_page(page, scopes, step_index)
+            if not status and step is not None:
+                targets = visible_matches(scopes, step["selector"])
+                if len(targets) > 1:
+                    return {"status": "failed", "reason": "step_ambiguous"}, None
+                if targets:
+                    status, inferred = inspect_page(page, visible_scopes(page), step_index)
+                    if not status:
+                        return None, targets[0]
+            expired = time.monotonic() >= until
+            if status and (not inferred or expired):
+                result = {"status": status}
+                if status in ("already_done", "success"):
+                    result["_storage_state"] = _state(context.storage_state(), spec["allowed_hosts"])
+                return result, None
+            if expired:
+                reason = "step_not_found" if step is not None else "result_not_found"
+                return {"status": "failed", "reason": reason}, None
+            page.wait_for_timeout(min(100, timeout()))
 
     try:
         from .browser_auth import prepare_token_session, TokenLoginError
@@ -481,7 +582,7 @@ def _run_browser_in_process(spec, allow_private=False):
                 context.set_default_navigation_timeout(20000)
 
                 def route_request(route):
-                    if _allowed_request(route.request.url, spec):
+                    if _allowed_request(route.request.url, spec) and (not probe or route.request.method in ('GET', 'HEAD', 'OPTIONS')):
                         route.continue_()
                     else:
                         route.abort("blockedbyclient")
@@ -495,40 +596,64 @@ def _run_browser_in_process(spec, allow_private=False):
                     }
                 """)
                 page = context.new_page()
+                before_balance = None
+
+                def finish(result):
+                    if not probe and result['status'] in ('success', 'already_done'):
+                        data = metrics({'balance_before': before_balance, 'balance_after': page_amount(page, 'balance_selector'),
+                                        'reward': page_amount(page, 'reward_selector') if result['status'] == 'success' else None})
+                        if data:
+                            result['metrics'] = data
+                    return result if probe else capture(page, result, spec, timeout)
+
+                def track_document(response):
+                    nonlocal unauthorized_document
+                    # A click can navigate to a 401 too. Ignore fetches and iframe responses.
+                    if response.request.is_navigation_request() and response.frame == page.main_frame:
+                        unauthorized_document = response.url.partition("#")[0] if response.status == 401 else None
+
+                page.on("response", track_document)
                 page.on("dialog", lambda dialog: dialog.dismiss())
                 context.on("page", lambda popup: popup.close())
                 # Include initial iframe documents before judging login/results.
                 response = page.goto(spec["start_url"], wait_until="load", timeout=timeout())
                 if response is not None and response.status >= 400:
-                    return {"status": "failed", "reason": "navigation_failed"}
-                for step in spec["steps"]:
+                    status, _ = access_status(visible_scopes(page))
+                    if status or response.status == 401:
+                        return finish({"status": status or "needs_login"})
+                    return finish({"status": "failed", "reason": "navigation_failed"})
+                marker = spec.get('authenticated_selector')
+                if probe or marker:
+                    until = min(deadline, time.monotonic() + 5)
+                    while True:
+                        scopes = visible_scopes(page)
+                        access, transient = access_status(scopes)
+                        if not access:
+                            from .browser_auth import origin
+                            account_scopes = [s for s in scopes if s.url.startswith(('http://', 'https://'))
+                                              and origin(s.url) == origin(spec['start_url'])]
+                            if marker:
+                                proven = visible_matches(account_scopes, marker)
+                            else:
+                                logout = re.compile(r'^(退出登录|退出账号|Sign out|Log out)$', re.I)
+                                proven = any(s.get_by_role(role, name=logout).first.is_visible()
+                                             for s in account_scopes for role in ('button', 'link', 'menuitem'))
+                            if proven:
+                                if probe:
+                                    return {'status': 'success', 'reason': 'page_login_ok'}
+                                break
+                        if (access and not transient) or time.monotonic() >= until:
+                            return finish({'status': access} if access else {'status': 'failed', 'reason': 'login_unconfirmed'})
+                        page.wait_for_timeout(min(150, timeout()))
+                for index, step in enumerate(spec["steps"]):
                     limit = timeout(step["timeout_ms"])
                     ready_deadline = time.monotonic() + limit / 1000
-                    while True:
-                        status = page_status(page, before=True)
-                        if status:
-                            result = {"status": status}
-                            if status == "already_done":
-                                result["_storage_state"] = _state(context.storage_state(), spec["allowed_hosts"])
-                            return result
-                        targets = visible_matches(visible_scopes(page), step["selector"])
-                        if len(targets) > 1:
-                            return {"status": "failed", "reason": "step_ambiguous"}
-                        if targets:
-                            # A dynamically inserted frame may have become ready
-                            # while the previous status check was running.
-                            status = page_status(page, before=True)
-                            if status:
-                                result = {"status": status}
-                                if status == "already_done":
-                                    result["_storage_state"] = _state(context.storage_state(), spec["allowed_hosts"])
-                                return result
-                            break
-                        if time.monotonic() >= ready_deadline:
-                            return {"status": "failed", "reason": "step_not_found"}
-                        page.wait_for_timeout(min(100, timeout()))
+                    result, target = wait_for_page(page, ready_deadline, index)
+                    if result is not None:
+                        return finish(result)
+                    if before_balance is None:
+                        before_balance = page_amount(page, 'balance_selector')
                     limit = timeout(max(1, int((ready_deadline - time.monotonic()) * 1000)))
-                    target = targets[0]
                     try:
                         if step["action"] == "click":
                             target.click(timeout=limit)
@@ -537,20 +662,15 @@ def _run_browser_in_process(spec, allow_private=False):
                         else:
                             target.wait_for(state="visible", timeout=limit)
                     except BrowserTimeout:
-                        return {"status": "failed", "reason": "step_timeout"}
+                        status, _ = access_status(visible_scopes(page))
+                        if status:
+                            return finish({"status": status})
+                        return finish({"status": "failed", "reason": "step_timeout"})
                 verification_deadline = min(deadline, time.monotonic() + 5)
-                while True:
-                    status = page_status(page)
-                    if not status and spec["success_text"] and visible_text(visible_scopes(page), spec["success_text"]):
-                        status = "success"
-                    if status:
-                        result = {"status": status}
-                        if status in ("success", "already_done"):
-                            result["_storage_state"] = _state(context.storage_state(), spec["allowed_hosts"])
-                        return result
-                    if time.monotonic() >= verification_deadline:
-                        return {"status": "failed", "reason": "result_not_found"}
-                    page.wait_for_timeout(min(150, timeout()))
+                result, _ = wait_for_page(page, verification_deadline)
+                return finish(result)
+            except (BrowserError, TimeoutError):
+                return finish({'status': 'failed', 'reason': 'navigation_failed'}) if context is not None and 'finish' in locals() else {'status': 'failed'}
             finally:
                 if context is not None:
                     context.close()
@@ -563,13 +683,13 @@ def _run_browser_in_process(spec, allow_private=False):
         return {"status": "failed"}
 
 
-def run_browser(spec, allow_private=False):
+def run_browser(spec, allow_private=False, *, probe=False):
     started = time.monotonic()
 
     def result(status, state=None, reason=None):
         answer = {"ok": status in ("success", "already_done"), "status": status,
                   "status_code": None,
-                  "message": FAILURE_MESSAGES.get(reason, MESSAGES[status]) if status == "failed" else MESSAGES[status],
+                  "message": API_MESSAGES.get(reason) or (FAILURE_MESSAGES.get(reason, MESSAGES[status]) if status == "failed" else MESSAGES[status]),
                   "duration_ms": round((time.monotonic() - started) * 1000)}
         if state is not None and status in ("success", "already_done"):
             answer["_storage_state"] = state
@@ -577,7 +697,7 @@ def run_browser(spec, allow_private=False):
 
     try:
         spec = validate_browser_spec(spec, allow_private=allow_private)
-        payload = json.dumps({"spec": spec, "allow_private": bool(allow_private)}, ensure_ascii=False, allow_nan=False).encode()
+        payload = json.dumps({"spec": spec, "allow_private": bool(allow_private), 'probe': probe}, ensure_ascii=False, allow_nan=False).encode()
         if len(payload) > MAX_PAYLOAD_BYTES:
             return result("failed")
     except (ValueError, TypeError):
@@ -602,7 +722,15 @@ def run_browser(spec, allow_private=False):
             return result("failed")
         state = _state(output["_storage_state"], spec["allowed_hosts"]) if "_storage_state" in output else None
         reason = output.get("reason")
-        return result(status, state, reason if isinstance(reason, str) else None)
+        answer = result(status, state, reason if isinstance(reason, str) else None)
+        if not probe:
+            if uses_api(spec) and '_renewed_state' in output:
+                answer['_renewed_state'] = _state(output['_renewed_state'], spec['allowed_hosts'])
+            if data := metrics(output.get('metrics')):
+                answer['metrics'] = data
+        if not probe and spec.get('failure_screenshot') and not answer['ok'] and image_bytes(output.get('_image')):
+            answer['_image'] = output['_image']
+        return answer
     except (OSError, ValueError, TypeError, RecursionError):
         return result("failed")
     finally:
@@ -618,7 +746,9 @@ def _child_main():
             raise ValueError()
         payload = json.loads(raw)
         spec = validate_browser_spec(payload["spec"])
-        output = _run_browser_in_process(spec, allow_private=payload.get("allow_private") is True)
+        from .checkin_api import run_api
+        runner = run_api if uses_api(spec) else _run_browser_in_process
+        output = runner(spec, allow_private=payload.get("allow_private") is True, probe=payload.get('probe') is True)
     except Exception:
         output = {"status": "failed"}
     sys.stdout.write(json.dumps(output, ensure_ascii=False, allow_nan=False))

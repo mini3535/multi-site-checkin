@@ -21,7 +21,7 @@ def origin(url):
 def storage_key(value, start_url):
     if not isinstance(value, str):
         raise ValueError("Token 存储字段名格式无效。")
-    value = value.strip() or ("auth_token" if origin(start_url) == XINGCHI_ORIGIN else "access_token")
+    value = value.strip() or ("auth_token" if origin(start_url) in {XINGCHI_ORIGIN, 'https://xingchiapi.com'} else "access_token")
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.:-]{0,127}", value):
         raise ValueError("Token 存储字段名需为 1 至 128 个字母、数字、下划线、点、冒号或连字符。")
     return value

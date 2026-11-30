@@ -301,7 +301,12 @@ class LoginBrowserTests(unittest.TestCase):
                 window.page.get_by_role('button', name='签到领 300', exact=True).click()
                 window.page.wait_for_timeout(50)
                 self.assertEqual(writes, before)
-                spec = validate_browser_spec(task_spec(window.command({'action': 'finish'})['state']))
+                with patch('autosign.checkin_api._fetch', return_value={'status_code':401}):
+                    with self.assertRaises(LoginError):
+                        window.command({'action':'finish'})
+                with patch('autosign.checkin_api._fetch', return_value={'status_code':200, 'body':'{"code":0,"data":{"id":7}}'}) as read:
+                    spec = validate_browser_spec(task_spec(window.command({'action': 'finish'})['state']))
+                    self.assertEqual(read.call_args.args[:2], ('GET', ORIGIN + '/api/v1/auth/me'))
                 self.assertNotIn(PASSWORD, json.dumps(spec))
             finally:
                 window.close()

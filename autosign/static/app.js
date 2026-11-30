@@ -102,9 +102,31 @@ if (successType && pathField) {
 
 const autoSuccess = document.getElementById('auto_success');
 const successText = document.getElementById('success_text');
+const templateField = document.getElementById('checkin_template');
+const startUrl = document.getElementById('start_url');
+const knownApi = ['https://xingchiapi.com', 'https://api.xingchiapi.com'];
+function usingApiTemplate() {
+  if (!templateField) return false;
+  if (templateField.value !== 'auto') return templateField.value === 'sub2api';
+  try {
+    const site = new URL(startUrl.value);
+    const steps = JSON.parse(document.getElementById('steps').value || '[]');
+    return knownApi.includes(site.origin) && (!steps.length || (steps.length === 1 && steps[0].action === 'click')) &&
+      (/^\/dashboard\/?$/.test(site.pathname) || (site.pathname === '/' && /^#!?\/dashboard\/?(?:\?|$)/.test(site.hash)));
+  } catch { return false; }
+}
 if (autoSuccess && successText) {
-  const updateSuccessRequirement = () => { successText.required = !autoSuccess.checked; };
+  const updateSuccessRequirement = () => {
+    const api = usingApiTemplate();
+    successText.required = !autoSuccess.checked && !api;
+    document.querySelectorAll('[data-page-rules]').forEach(panel => { panel.hidden = api; });
+    const hint = document.getElementById('template-hint');
+    if (hint) hint.textContent = api ? '用已连接的账号核对登录、查询今日状态，再通过接口签到。无需填写按钮。' : '可使用网页规则，或为采用相同签到接口的网站选择 Sub2API 模板。';
+  };
   autoSuccess.addEventListener('change', updateSuccessRequirement);
+  templateField?.addEventListener('change', updateSuccessRequirement);
+  startUrl?.addEventListener('input', updateSuccessRequirement);
+  document.getElementById('steps')?.addEventListener('input', updateSuccessRequirement);
   updateSuccessRequirement();
 }
 
@@ -126,12 +148,11 @@ if (connectionMethod) {
 }
 
 const tokenSiteNote = document.getElementById('token-site-note');
-const startUrl = document.getElementById('start_url');
 const tokenStorageKey = document.getElementById('token_storage_key');
 if (tokenSiteNote && startUrl) {
   const updateTokenSite = () => {
     let xingchi = false;
-    try { xingchi = new URL(startUrl.value).origin === 'https://api.xingchiapi.com'; } catch {}
+    try { xingchi = knownApi.includes(new URL(startUrl.value).origin); } catch {}
     const key = tokenStorageKey ? tokenStorageKey.value.trim() : '';
     tokenSiteNote.textContent = xingchi && (!key || key === 'auth_token')
       ? '星驰 API：存储字段已自动设为 auth_token。执行时会读取账号资料以恢复网页登录，无需另外复制账号资料。'
@@ -326,8 +347,9 @@ if (pairingPanel) {
         const successField = document.getElementById('success_text');
         const notes = ['浏览器账号已连接。'];
         if (applied.filled.length) notes.push(`已自动填入${applied.filled.join('、')}。`);
-        if (buttonField && !buttonField.value.trim()) notes.push('当前页面未识别到签到按钮，请确认打开的是签到页后手动填写。');
-        if (successField && !successField.value.trim()) notes.push(autoSuccess?.checked
+        if (usingApiTemplate()) notes.push('接口模板已就绪，保存后验证即可。');
+        if (!usingApiTemplate() && buttonField && !buttonField.value.trim()) notes.push('当前页面未识别到签到按钮，请确认打开的是签到页后手动填写。');
+        if (!usingApiTemplate() && successField && !successField.value.trim()) notes.push(autoSuccess?.checked
           ? '已启用常见结果自动识别，可先保存并验证；识别不准时再填写网站的准确提示。'
           : '当前页面没有显示真实的签到成功提示，请填写网站实际提示，或启用常见结果自动识别。');
         setStatus(notes.join(' '));
@@ -423,4 +445,43 @@ if (verificationPanel) {
   };
   window.addEventListener('pagehide', () => { stopped = true; });
   window.setTimeout(poll, 2500);
+}
+
+const ruleLibrary = document.getElementById('rule-library');
+if (ruleLibrary) {
+  const pick = document.getElementById('rule-choice');
+  const status = ruleLibrary.querySelector('[data-rule-status]');
+  ruleLibrary.addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-rule-action]');
+    if (!button) return;
+    const action = button.dataset.ruleAction;
+    const name = document.getElementById('rule-name')?.value.trim();
+    const url = action === 'save' ? ruleLibrary.dataset.saveUrl : pick.value;
+    if (!url || (action === 'save' && !name)) { status.textContent = action === 'save' ? '请先填写模板名称。' : '请先选择一个模板。'; return; }
+    if (action === 'remove' && !window.confirm('删除此模板？已经使用它的任务会保留现有规则。')) return;
+    button.disabled = true;
+    try {
+      const csrf = ruleLibrary.closest('form').querySelector('[name=csrf_token]').value;
+      const opts = action === 'apply' ? {} : {method:'POST', body:new URLSearchParams({csrf_token:csrf, name:name || ''})};
+      const response = await fetch(url, {...opts, cache:'no-store'});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || '操作失败，请刷新后重试。');
+      if (action === 'save') {
+        pick.add(new Option(name, result.url)); pick.value = result.url; status.textContent = '已保存模板。';
+      } else if (action === 'remove') {
+        pick.remove(pick.selectedIndex); pick.value = ''; status.textContent = '模板已删除。';
+      } else {
+        const rules = result.rules;
+        for (const key of ['success_text','already_done_text','authenticated_selector','login_selector','verification_selector','balance_selector','reward_selector']) {
+          document.getElementById(key).value = rules[key] || '';
+        }
+        document.getElementById('button_text').value = '';
+        document.getElementById('steps').value = JSON.stringify(rules.steps, null, 2);
+        autoSuccess.checked = Boolean(rules.auto_success);
+        templateField.value = 'page'; templateField.dispatchEvent(new Event('change'));
+        status.textContent = '已填入网页规则。确认后保存并验证；当前网站和账号未更改。';
+      }
+    } catch (error) { status.textContent = error.message || '暂时无法读取模板。'; }
+    finally { button.disabled = false; }
+  });
 }
