@@ -1,13 +1,10 @@
 FROM docker:28-cli AS docker-tools
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm AS runtime
 
-ARG AUTOSIGN_BUILD_REVISION=local
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
-    AUTOSIGN_BUILD_REVISION=$AUTOSIGN_BUILD_REVISION \
-    AUTOSIGN_UPDATE_PROTOCOL=1
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata ca-certificates libatomic1 \
@@ -29,10 +26,17 @@ RUN if [ -n "$PIP_INDEX_URL" ]; then \
     else \
       python -m pip install --no-cache-dir --retries 5 --timeout 30 -r requirements.txt; \
     fi
-RUN python -m playwright install --with-deps chromium \
+RUN python -m playwright install --with-deps --only-shell chromium \
     && chmod -R a+rX /ms-playwright \
     && rm -rf /var/lib/apt/lists/*
+
+FROM runtime AS application
 COPY --chown=10001:10001 . ./
+
+# A code release must not invalidate the browser or dependency layers above.
+ARG AUTOSIGN_BUILD_REVISION=local
+ENV AUTOSIGN_BUILD_REVISION=$AUTOSIGN_BUILD_REVISION \
+    AUTOSIGN_UPDATE_PROTOCOL=1
 
 USER 10001:10001
 EXPOSE 8080

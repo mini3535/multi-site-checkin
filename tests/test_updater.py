@@ -11,7 +11,7 @@ from cryptography.fernet import Fernet
 
 from autosign.app import create_app
 from autosign.update_client import call
-from autosign.updater import Deployment, IMAGE, Manager, UpdateError, latest_release, registry_json
+from autosign.updater import Deployment, IMAGE, IMAGE_SOURCE, Manager, UpdateError, latest_release, registry_json
 
 
 OLD = "a" * 40
@@ -57,6 +57,12 @@ class FakeDeployment:
             raise UpdateError("secret container env")
         self.revision = OLD if image == OLD_IMAGE else NEW
 
+    def cleanup_images(self):
+        self.calls.append("cleanup")
+        if self.failure == "cleanup":
+            raise UpdateError("secret Docker cleanup error")
+        return 2
+
 
 class UpdateTransactionTests(unittest.TestCase):
     def setUp(self):
@@ -80,11 +86,43 @@ class UpdateTransactionTests(unittest.TestCase):
         with self.assertRaises(UpdateError):
             manager.begin(NEW)
         manager.run(RELEASE)
-        self.assertEqual(manager.deployment.calls, ["download", "preflight", "stop", "backup", "new"])
+        self.assertEqual(manager.deployment.calls, ["download", "preflight", "stop", "backup", "new", "cleanup"])
         self.assertEqual(manager.status()["phase"], "success")
         self.assertFalse(manager.status()["available"])
         self.assertFalse((self.root / "maintenance").exists())
         self.assertEqual(json.loads((self.root / "state.json").read_text())["previous"], OLD_IMAGE)
+        self.assertEqual(json.loads((self.root / "state.json").read_text())["cleaned_images"], 2)
+
+    def test_cleanup_failure_does_not_rollback_a_successful_update(self):
+        manager = self.manager("cleanup")
+        self.begin(manager)
+        manager.run(RELEASE)
+        self.assertEqual(manager.status()["phase"], "success")
+        self.assertEqual(manager.deployment.revision, NEW)
+        self.assertNotIn("restore", manager.deployment.calls)
+        self.assertNotIn("old", manager.deployment.calls)
+        self.assertNotIn("secret", manager.status()["message"])
+        self.assertIn("清理未完成", manager.status()["message"])
+        self.assertFalse((self.root / "maintenance").exists())
+
+    def test_restart_after_success_does_not_rollback_to_a_cleaned_image(self):
+        manager = self.manager()
+        self.begin(manager)
+        manager.run(RELEASE)
+        second = self.manager()
+        second.recover()
+        self.assertEqual(second.deployment.calls, [])
+        self.assertEqual(second.status()["phase"], "success")
+
+    def test_cleanup_refuses_active_updates_and_pending_recovery(self):
+        manager = self.manager()
+        for phase in ("downloading", "preflight", "stopping", "backing_up", "starting", "rolling_back", "needs_recovery"):
+            manager.save(phase=phase)
+            with self.subTest(phase=phase), self.assertRaises(UpdateError):
+                manager.cleanup()
+        self.assertEqual(manager.deployment.calls, [])
+        manager.save(phase="success")
+        self.assertEqual(manager.cleanup()["removed"], 2)
 
     def test_download_and_preflight_failure_do_not_stop_original(self):
         for failure in ("download", "preflight"):
@@ -95,6 +133,7 @@ class UpdateTransactionTests(unittest.TestCase):
                 self.assertNotIn("stop", manager.deployment.calls)
                 self.assertEqual(manager.status()["phase"], "failed")
                 self.assertNotIn("secret", manager.status()["message"])
+                self.assertNotIn("cleanup", manager.deployment.calls)
 
     def test_new_image_failure_restores_database_before_starting_old_image(self):
         manager = self.manager("start")
@@ -102,6 +141,7 @@ class UpdateTransactionTests(unittest.TestCase):
         manager.run(RELEASE)
         self.assertEqual(manager.deployment.calls[-4:], ["new", "stop", "restore", "old"])
         self.assertEqual(manager.status()["phase"], "rolled_back")
+        self.assertNotIn("cleanup", manager.deployment.calls)
         self.assertFalse((self.root / "maintenance").exists())
 
     def test_backup_failure_restarts_old_image_without_restoring_incomplete_backup(self):
@@ -228,6 +268,87 @@ class UpdateTransactionTests(unittest.TestCase):
                 deployment.command(["info"])
             self.assertNotIn("secret", str(error.exception))
             self.assertEqual(run.call_args.args[0][:3], ["docker", "--host", "unix:///var/run/docker.sock"])
+
+
+class ImageCleanupTests(unittest.TestCase):
+    active = "sha256:" + "1" * 64
+    obsolete = "sha256:" + "2" * 64
+
+    def image(self, image=None, **fields):
+        return {"Id": image or self.obsolete, "Created": "2026-11-29T00:00:00Z", "RepoTags": [],
+                "RepoDigests": [IMAGE + "@sha256:" + "9" * 64],
+                "Config": {"Labels": {"org.opencontainers.image.source": IMAGE_SOURCE},
+                           "Env": ["AUTOSIGN_BUILD_REVISION=" + OLD]}, **fields}
+
+    def deployment(self, images, used=(), healthy=True):
+        deployment = Deployment.__new__(Deployment)
+        deployment.current = lambda: {"image": self.active, "revision": NEW, "healthy": healthy}
+        records = {self.active: self.image(self.active, Created="2026-11-30T00:00:00Z"),
+                   **{item["Id"]: item for item in images}}
+
+        def command(args, **kwargs):
+            if args[:2] == ["image", "ls"]:
+                self.assertIn("label=org.opencontainers.image.source=" + IMAGE_SOURCE, args)
+                return "\n".join(item["Id"] for item in images)
+            if args[:2] == ["image", "inspect"]:
+                return json.dumps([records[image] for image in args[2:]])
+            if args[0] == "ps":
+                self.assertIn("--all", args)
+                return "stopped-container-in-other-project" if args[-1].split("=", 1)[1] in used else ""
+            if args[:2] == ["image", "rm"]:
+                self.assertEqual(len(args), 3)  # No --force or global prune.
+                return ""
+            raise AssertionError(args)
+
+        deployment.command = unittest.mock.Mock(side_effect=command)
+        return deployment
+
+    def test_deletes_digest_only_old_image_but_preserves_running_tagged_newer_and_local_images(self):
+        images = [self.image(), self.image(self.active, Created="2026-11-30T00:00:00Z")]
+        used = "sha256:" + "3" * 64
+        images += [self.image(used)]
+        images += [self.image("sha256:" + "4" * 64, RepoTags=[IMAGE + ":saved-version"])]
+        images += [self.image("sha256:" + "5" * 64, Created="2026-12-01T00:00:00Z")]
+        foreign = self.image("sha256:" + "6" * 64)
+        foreign["Config"]["Labels"]["org.opencontainers.image.source"] = "https://example.com/other"
+        images.append(foreign)
+        local = self.image("sha256:" + "7" * 64)
+        local["Config"]["Env"] = ["AUTOSIGN_BUILD_REVISION=local"]
+        images += [local, self.image("sha256:" + "8" * 64, Created="invalid")]
+        deployment = self.deployment(images, used={used})
+        self.assertEqual(deployment.cleanup_images(), 1)
+        removals = [entry.args[0] for entry in deployment.command.call_args_list
+                    if entry.args[0][:2] == ["image", "rm"]]
+        self.assertEqual(removals, [["image", "rm", self.obsolete]])
+
+    def test_unhealthy_service_never_removes_recovery_images(self):
+        deployment = self.deployment([self.image()], healthy=False)
+        with self.assertRaises(UpdateError):
+            deployment.cleanup_images()
+        deployment.command.assert_not_called()
+
+    def test_docker_failure_never_falls_back_to_force_or_global_prune(self):
+        deployment = self.deployment([self.image()])
+        original = deployment.command.side_effect
+        def fail_remove(args, **kwargs):
+            if args[:2] == ["image", "rm"]:
+                raise UpdateError("container appeared after inspection")
+            return original(args, **kwargs)
+        deployment.command.side_effect = fail_remove
+        with self.assertRaises(UpdateError):
+            deployment.cleanup_images()
+        self.assertEqual(deployment.command.call_args.args[0], ["image", "rm", self.obsolete])
+
+    def test_empty_official_image_list_does_not_invoke_removal(self):
+        deployment = self.deployment([])
+        self.assertEqual(deployment.cleanup_images(), 0)
+        self.assertEqual(len(deployment.command.call_args_list), 2)
+
+    def test_invalid_image_identifiers_fail_before_any_removal(self):
+        deployment = self.deployment([self.image("--force")])
+        with self.assertRaises(UpdateError):
+            deployment.cleanup_images()
+        self.assertEqual(len(deployment.command.call_args_list), 2)
 
 
 class UpdateWebTests(unittest.TestCase):

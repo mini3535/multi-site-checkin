@@ -7,6 +7,7 @@
   <p class="update-message" data-update-message role="status" aria-live="polite">正在读取更新状态…</p>
   <ol class="update-progress" aria-label="更新进度"><li data-phase="downloading">下载新版</li><li data-phase="preflight">环境检查</li><li data-phase="backing_up">备份数据</li><li data-phase="starting">重启检查</li><li data-phase="success">更新完成</li></ol>
   <p class="field-help">每小时自动检查，只在官方镜像发布完成后提示更新。更新时会短暂无法访问；任务、密码和账号会话保留。启动失败时自动恢复旧版本和数据库。</p>
+  <p class="field-help">相同的浏览器和依赖层会复用，只下载变更部分；更新成功后自动清理未使用的旧镜像。旧版需先完成一次完整更新以升级更新服务。</p>
   <p class="field-help" data-update-checked></p>
   <p class="field-help" data-update-backup hidden></p>
   <div class="update-actions"><button type="button" class="button button-primary" data-update-apply disabled>立即更新</button><button type="button" class="button button-secondary" data-update-check>检查更新</button><button type="button" class="button button-soft" data-update-reload hidden>刷新使用新版</button></div>

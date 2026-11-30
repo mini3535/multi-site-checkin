@@ -25,3 +25,4 @@ storage-state.json
 **/session.json
 **/storage-state.json
 .shortcut-path
+signin-session-exporter/

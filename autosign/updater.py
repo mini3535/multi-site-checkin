@@ -4,6 +4,7 @@ Only this companion service has Docker access. Requests cannot supply images,
 paths, shell commands, Compose arguments or registry credentials.
 """
 import fcntl
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -23,6 +24,7 @@ from .update_client import CONTROL_DIR
 
 
 IMAGE = "ghcr.io/mini3535/multi-site-checkin"
+IMAGE_SOURCE = "https://github.com/mini3535/multi-site-checkin"
 REVISION = re.compile(r"[a-f0-9]{40}")
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 ACTIVE = {"downloading", "preflight", "stopping", "backing_up", "starting", "rolling_back"}
@@ -111,7 +113,54 @@ class Deployment:
         revision = env.get("AUTOSIGN_BUILD_REVISION", "")
         if not REVISION.fullmatch(revision):
             raise UpdateError("本地构建需在终端更新，网页更新仅支持官方发布镜像。")
-        return {"revision": revision, "image": info["Image"], "tunnel": "tunnel" in config["services"]}
+        return {"revision": revision, "image": info["Image"], "tunnel": "tunnel" in config["services"],
+                "healthy": info.get("State", {}).get("Health", {}).get("Status") == "healthy"}
+
+    def cleanup_images(self):
+        """Remove only obsolete, untagged official images after a healthy update.
+
+        Running and stopped containers across *all* projects protect their images.
+        Newer downloads, custom tags, local builds and foreign images are retained.
+        No global prune, force removal, volume or build-cache operation is allowed.
+        """
+        current = self.current()
+        if not current["healthy"] or not DIGEST.fullmatch(current["image"]):
+            raise UpdateError("当前服务尚未通过健康检查，已保留旧镜像。")
+        active = json.loads(self.command(["image", "inspect", current["image"]], timeout=15))[0]
+        cutoff = datetime.fromisoformat(active["Created"].replace("Z", "+00:00"))
+        candidates = self.command(["image", "ls", "--quiet", "--no-trunc", "--filter",
+                                   "label=org.opencontainers.image.source=" + IMAGE_SOURCE], timeout=15).split()
+        candidates = list(dict.fromkeys(candidates))[:64]
+        if any(not DIGEST.fullmatch(image) for image in candidates):
+            raise UpdateError("无法安全识别旧镜像，已跳过清理。")
+        if not candidates:
+            return 0
+        images = json.loads(self.command(["image", "inspect", *candidates], timeout=15))
+        removed = 0
+        for info in images:
+            image = info["Id"]
+            if not DIGEST.fullmatch(image) or image == current["image"]:
+                continue
+            config = info.get("Config") or {}
+            if (config.get("Labels") or {}).get("org.opencontainers.image.source") != IMAGE_SOURCE:
+                continue
+            if any(tag != "<none>:<none>" for tag in info.get("RepoTags") or []):
+                continue
+            env = dict(item.split("=", 1) for item in config.get("Env") or [] if "=" in item)
+            if not REVISION.fullmatch(env.get("AUTOSIGN_BUILD_REVISION", "")):
+                continue
+            try:
+                created = datetime.fromisoformat(info["Created"].replace("Z", "+00:00"))
+                if created > cutoff:
+                    continue
+            except (KeyError, TypeError, ValueError):
+                continue
+            if self.command(["ps", "--all", "--quiet", "--filter", "ancestor=" + image], timeout=15).strip():
+                continue
+            # Never force removal: a container created since the check wins the race.
+            self.command(["image", "rm", image], timeout=30)
+            removed += 1
+        return removed
 
     def prepare(self, release):
         image = IMAGE + "@" + release["digest"]
@@ -257,6 +306,14 @@ class Manager:
         self.current = self.deployment.current()
         self.save(phase="rolled_back", message="更新未完成，已恢复旧版本和数据库。可以稍后重试。")
 
+    def cleanup(self):
+        with self.lock:
+            if self.state["phase"] in ACTIVE or self.state["phase"] == "needs_recovery":
+                raise UpdateError("更新或恢复尚未完成，已保留旧镜像。")
+            removed = self.deployment.cleanup_images()
+            return {"ok": True, "removed": removed,
+                    "message": f"已清理 {removed} 份未使用的签到旧镜像，运行服务与账号数据保留。"}
+
     def run(self, release):
         marker = self.directory / "maintenance"
         try:
@@ -274,7 +331,6 @@ class Manager:
             self.current = self.deployment.current()
             if self.current["revision"] != release["revision"]:
                 raise UpdateError("运行版本与目标版本不一致。")
-            self.save(phase="success", message="更新完成。浏览器扩展有变化时，请重新下载并更新扩展。")
         except Exception:
             if self.state.get("stopped"):
                 try:
@@ -283,6 +339,19 @@ class Manager:
                     self.save(phase="needs_recovery", message="自动恢复未完成，计划任务已暂停。请在终端检查 Docker，并按更新指引恢复。")
             else:
                 self.save(phase="failed", message="下载或运行环境检查失败，原版本继续运行。请检查网络和磁盘后重试。")
+        else:
+            # Commit success *before* deleting any old image. A cleanup error or a
+            # restart here must never attempt rollback to an already removed image.
+            # The lock also prevents a new download from racing this cleanup.
+            with self.lock:
+                self.save(phase="success", message="更新完成，正在整理未使用的旧镜像。")
+                try:
+                    removed = self.deployment.cleanup_images()
+                except Exception:
+                    self.save(message="更新完成。旧镜像清理未完成，可稍后重试；当前服务不受影响。")
+                else:
+                    self.save(cleaned_images=removed,
+                              message=f"更新完成，已清理 {removed} 份未使用的旧镜像。扩展有变化时请单独更新。")
         finally:
             if self.state["phase"] != "needs_recovery":
                 marker.unlink(missing_ok=True)
@@ -309,6 +378,13 @@ class Manager:
 
 
 def main():
+    if sys.argv[1:] == ["--cleanup"]:
+        from .update_client import call
+        result = call("cleanup")
+        print(result.get("message") or result.get("error") or "旧镜像清理未完成。")
+        if not result.get("ok"):
+            raise SystemExit(1)
+        return
     if sys.argv[1:] == ["--recover"]:
         from .update_client import call
         result = call("recover")
@@ -342,6 +418,8 @@ def main():
                     result = manager.begin(request.get("revision"))
                 elif action == "recover":
                     result = manager.retry_recovery()
+                elif action == "cleanup":
+                    result = manager.cleanup()
                 else:
                     raise ValueError()
             except (ValueError, UpdateError, OSError):

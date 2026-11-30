@@ -68,6 +68,8 @@ elif "deployment.py" in args and "summary" in args:
 elif "exec" in args and "access_url" in " ".join(args):
     if os.environ.get("FAIL_PHASE") == "address": sys.exit(1)
     print("网页链接：https://autosign.fixture.ts.net/login")
+elif "autosign.updater" in args and "--cleanup" in args:
+    sys.exit(1 if os.environ.get("FAIL_PHASE") == "cleanup" else 0)
 elif "run" in args and "chromium.launch" in " ".join(args):
     sys.exit(1 if os.environ.get("FAIL_PHASE") == "sandbox" else 0)
 elif "up" in args:
@@ -261,6 +263,26 @@ class DeploymentTests(unittest.TestCase):
         self.assertIn("Chromium", result.stderr)
         self.assertTrue((self.project / ".env").exists())
         self.assertFalse(any("up" in call for call in self.calls()))
+
+    def test_cleanup_runs_only_after_successful_health_check(self):
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls()
+        start = next(index for index, call in enumerate(calls) if "up" in call)
+        cleanup = next(index for index, call in enumerate(calls) if "--cleanup" in call)
+        self.assertGreater(cleanup, start)
+        self.assertIn("updater", calls[cleanup])
+
+    def test_cleanup_failure_does_not_report_healthy_deployment_as_failed(self):
+        result = self.run_setup(FAIL_PHASE="cleanup")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("旧镜像清理未完成", result.stderr)
+        self.assertFalse(any("down" in call for call in self.calls()))
+
+    def test_failed_health_check_never_cleans_recovery_images(self):
+        result = self.run_setup(FAIL_PHASE="health")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any("--cleanup" in call for call in self.calls()))
 
     def test_old_compose_rejected_before_mutation(self):
         result = self.run_setup(COMPOSE_VERSION="v2.23.3")

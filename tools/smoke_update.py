@@ -20,7 +20,7 @@ OLD = "0" * 40
 BAD = "f" * 40
 
 
-def inside(good_image, bad_image, revision):
+def inside(good_image, bad_image, revision, obsolete_image):
     sys.path.insert(0, str(ROOT))
     from autosign.updater import Deployment, Manager
 
@@ -51,11 +51,14 @@ def inside(good_image, bad_image, revision):
 
     transact("success")
     assert deployment.current()["revision"] == revision
+    remaining = deployment.command(["image", "ls", "--quiet", "--no-trunc"])
+    assert obsolete_image not in remaining, "Unused obsolete image was not cleaned"
+    assert manager.state["cleaned_images"] >= 1
     release["revision"] = BAD
     deployment.candidate = bad_image
     transact("rolled_back")
     assert deployment.current()["revision"] == revision
-    print("Real Docker update and failed-migration rollback passed.")
+    print("Real Docker update, safe old-image cleanup and failed-migration rollback passed.")
 
 
 def outside():
@@ -84,12 +87,16 @@ def outside():
         source_id = run(["docker", "image", "inspect", "--format", "{{.Id}}", image])
         baseline_file = root / "Baseline.Dockerfile"
         baseline_file.write_text("FROM " + image + "\nENV AUTOSIGN_BUILD_REVISION=" + OLD + "\n")
-        run(["docker", "build", "-f", str(baseline_file), "-t", baseline, "."])
+        run(["docker", "buildx", "build", "--load", "-f", str(baseline_file), "-t", baseline, "."])
         bad_file = root / "Bad.Dockerfile"
         bad_command = "import sqlite3; c=sqlite3.connect('/data/autosign.db'); c.execute(\"UPDATE update_fixture SET value='bad-migration'\"); c.commit(); raise SystemExit(1)"
         bad_file.write_text("FROM " + image + "\nENV AUTOSIGN_BUILD_REVISION=" + BAD + "\nCMD " + json.dumps(["python", "-c", bad_command]) + "\n")
-        run(["docker", "build", "-f", str(bad_file), "-t", bad_tag, "."])
+        run(["docker", "buildx", "build", "--load", "-f", str(bad_file), "-t", bad_tag, "."])
         bad_id = run(["docker", "image", "inspect", "--format", "{{.Id}}", bad_tag])
+        obsolete_file = root / "Obsolete.Dockerfile"
+        obsolete_file.write_text("FROM " + image + "\nENV AUTOSIGN_BUILD_REVISION=" + "e" * 40 + "\n")
+        obsolete_id = run(["docker", "buildx", "build", "--load", "--quiet", "--build-arg", "SOURCE_DATE_EPOCH=1",
+                           "-f", str(obsolete_file), "."])
         config = run(["docker", "run", "--rm", image, "python", "init_config.py"])
         (root / ".env").write_text(config + "\nCOMPOSE_PROJECT_NAME=autosign-update-" + fixture_id + "\nPORT=18080\n")
         os.chmod(root / ".env", 0o600)
@@ -98,11 +105,13 @@ def outside():
             compose("exec", "-T", "app", "python", "-c", "import sqlite3; c=sqlite3.connect('/data/autosign.db'); c.execute('CREATE TABLE update_fixture(value TEXT)'); c.execute(\"INSERT INTO update_fixture VALUES ('preserved')\"); c.commit()")
             # The isolated helper replaces the normal companion during this test.
             compose("stop", "updater")
-            output = compose("run", "--rm", "--no-deps", "--pull", "never", "-T", "updater", "python", "tools/smoke_update.py", "--inside", source_id, bad_id, revision)
+            output = compose("run", "--rm", "--no-deps", "--pull", "never", "-T", "updater", "python", "tools/smoke_update.py", "--inside", source_id, bad_id, revision, obsolete_id)
             print(output)
         finally:
             compose("down", "--volumes", "--remove-orphans")
             run(["docker", "image", "rm", bad_tag, baseline])
+            subprocess.run(["docker", "image", "rm", obsolete_id], cwd=root, env=env,
+                           capture_output=True, timeout=30)
 
 
 if __name__ == "__main__":
