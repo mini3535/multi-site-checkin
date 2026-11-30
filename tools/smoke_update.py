@@ -42,7 +42,10 @@ def inside(good_image, bad_image, revision, obsolete_image):
     def transact(expected):
         manager.begin(release["revision"])
         deadline = time.monotonic() + 210
-        while manager.status()["busy"] and time.monotonic() < deadline:
+        # Success is durably committed before cleanup; maintenance ends only
+        # after cleanup finishes. Wait for the complete transaction, not just
+        # its already-healthy application replacement.
+        while (manager.status()["busy"] or Path("/run/autosign-update/maintenance").exists()) and time.monotonic() < deadline:
             time.sleep(0.2)
         assert manager.status()["phase"] == expected, manager.status()
         with sqlite3.connect("/data/autosign.db") as db:
