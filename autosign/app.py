@@ -163,7 +163,7 @@ def create_app(overrides=None):
 
     def notification_channels():
         states = {
-            'unconfigured': ('未配置', '', 'muted'),
+            'unconfigured': ('未配置', '展开此渠道并保存配置后即可测试。', 'muted'),
             'untested': ('待测试', '配置已保存，点击发送测试通知。', 'muted'),
             'pending': ('等待测试', '测试已加入推送队列，正在等待发送…', 'muted'),
             'sending': ('测试发送中', '正在联系推送服务，请稍候…', 'muted'),

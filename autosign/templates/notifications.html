@@ -22,10 +22,10 @@
         </form>
       </div>
     </details>
-    {% if channel.enabled %}<div class="notification-test-actions">
-      <form method="post" action="{{ url_for('notifications_test', provider=channel.provider) }}" data-notification-test data-busy="提交中…"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button button-secondary button-small" type="submit" aria-label="发送{{ channel.name }}测试通知" title="使用已保存的配置发送" {% if channel.test_status in ('pending', 'sending') %}disabled{% endif %}>{{ '测试中…' if channel.test_status in ('pending', 'sending') else '发送测试通知' }}</button></form>
-      <p class="field-help" data-notification-test-result data-state="{{ 'error' if channel.test_status == 'failed' else 'ok' }}" role="status">{{ channel.test_time ~ ' · ' if channel.test_time else '' }}{{ channel.test_message }}</p>
-    </div>{% endif %}
+    <div class="notification-test-actions">
+      <form method="post" action="{{ url_for('notifications_test', provider=channel.provider) }}" data-notification-test data-busy="提交中…"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button button-secondary button-small" type="submit" aria-label="发送{{ channel.name }}测试通知" aria-describedby="notify-{{ channel.provider }}-test-result" title="{{ '使用已保存的配置发送' if channel.enabled else '请先展开此渠道并保存配置' }}" {% if not channel.enabled or channel.test_status in ('pending', 'sending') %}disabled{% endif %}>{{ '测试中…' if channel.test_status in ('pending', 'sending') else '发送测试通知' }}</button></form>
+      <p id="notify-{{ channel.provider }}-test-result" class="field-help" data-notification-test-result data-state="{{ 'error' if channel.test_status == 'failed' else 'ok' }}" role="status">{{ channel.test_time ~ ' · ' if channel.test_time else '' }}{{ channel.test_message }}</p>
+    </div>
     </div>
     {% endfor %}
     <p class="field-help">保存的密钥加密存储，留空保留，修改账号或签到规则无需重填。推送仅包含任务名称与结果，不含登录凭据或截图；失败不会重复发送，避免重复通知。</p>

@@ -1,10 +1,11 @@
 """Provider replies are simulated. These tests never send real notifications."""
 import json
 import unittest
+from html.parser import HTMLParser
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs
 
-from autosign.notification_channels import channel_config, deliver_channel
+from autosign.notification_channels import CHANNELS, channel_config, deliver_channel
 from autosign.storage import Store
 import test_activity as activity_tests
 
@@ -16,6 +17,25 @@ CONFIGS = {
     'telegram': {'bot_token':'123456789:fixture-telegram-bot-token', 'chat_id':'-100123456'},
     'webhook': {'url':'https://notify.example/private-hook'},
 }
+
+
+class TestControls(HTMLParser):
+    def __init__(self, html):
+        super().__init__()
+        self.controls = {}
+        self.provider = None
+        self.feed(html)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == 'form' and 'data-notification-test' in attrs:
+            self.provider = attrs['action'].split('/')[-2]
+        elif tag == 'button' and self.provider:
+            self.controls[self.provider] = attrs
+
+    def handle_endtag(self, tag):
+        if tag == 'form':
+            self.provider = None
 
 
 class ProtocolTests(unittest.TestCase):
@@ -93,12 +113,18 @@ class NotificationFlowTests(unittest.TestCase):
         self.assertNotIn('已连接', html)
         self.assertIn('data-notification-test', html)
         self.assertIn('发送测试通知', html)
+        controls = TestControls(html).controls
+        self.assertEqual(set(controls), set(CHANNELS))
+        for provider, button in controls.items():
+            self.assertEqual('disabled' in button, provider != 'pushplus')
+            self.assertEqual(button['aria-describedby'], f'notify-{provider}-test-result')
         response = self.client.get('/notifications/channels/status')
         self.assertEqual(response.headers['Cache-Control'], 'no-store')
         channels = {channel['provider']: channel for channel in response.json['channels']}
         self.assertEqual(channels['pushplus']['test_status'], 'untested')
         self.assertEqual(channels['pushplus']['test_label'], '待测试')
         self.assertEqual(channels['telegram']['test_status'], 'unconfigured')
+        self.assertIn('保存配置后即可测试', channels['telegram']['test_message'])
         for channel in channels.values():
             self.assertEqual(set(channel), {'provider', 'enabled', 'test_id', 'test_status', 'test_label',
                                             'test_message', 'test_tone', 'test_time'})
@@ -106,6 +132,39 @@ class NotificationFlowTests(unittest.TestCase):
         self.assertEqual(self.app.test_client().get('/notifications/channels/status').status_code, 302)
         self.assertEqual(self.client.post('/notifications/channels/pushplus/test').status_code, 400)
         self.assertFalse(self.store.activity.inbox())
+
+    def test_every_provider_can_be_configured_tested_and_disabled_independently(self):
+        self.assertEqual(set(CONFIGS), set(CHANNELS))
+        controls = TestControls(self.client.get('/notifications').get_data(as_text=True)).controls
+        self.assertEqual(set(controls), set(CHANNELS))
+        self.assertTrue(all('disabled' in button for button in controls.values()))
+        for provider, config in CONFIGS.items():
+            with self.subTest(provider=provider):
+                url = '/notifications/channels/' + provider
+                previous_tests = len(self.store.activity.inbox())
+                response = self.client.post(url + '/test', data={'csrf_token': self.csrf}, follow_redirects=True)
+                self.assertIn('请先保存这个渠道的配置', response.get_data(as_text=True))
+                self.assertEqual(len(self.store.activity.inbox()), previous_tests)
+                response = self.client.post(url, data={'csrf_token': self.csrf, **config}, follow_redirects=True)
+                controls = TestControls(response.get_data(as_text=True)).controls
+                self.assertNotIn('disabled', controls[provider])
+                self.assertTrue(all('disabled' in button for key, button in controls.items() if key != provider))
+                response = self.client.post(url + '/test', data={'csrf_token': self.csrf}, follow_redirects=True)
+                self.assertIn('disabled', TestControls(response.get_data(as_text=True)).controls[provider])
+                with patch('autosign.activity.subprocess.run', return_value=Mock(returncode=0)) as sender:
+                    self.store.activity.send_next()
+                    self.store.activity.send_next()
+                    sender.assert_called_once()
+                    sent_provider, sent_config, payload = json.loads(sender.call_args.kwargs['input'])
+                self.assertEqual((sent_provider, sent_config), (provider, config))
+                self.assertEqual(payload['kind'], 'test')
+                self.assertEqual(len(self.store.activity.inbox()), previous_tests + 1)
+                channels = {c['provider']: c for c in self.client.get('/notifications/channels/status').json['channels']}
+                self.assertEqual(channels[provider]['test_status'], 'sent')
+                self.assertTrue(all(c['test_status'] == 'unconfigured' for key, c in channels.items() if key != provider))
+                response = self.client.post(url, data={'csrf_token': self.csrf, 'remove': '1'}, follow_redirects=True)
+                self.assertIn('disabled', TestControls(response.get_data(as_text=True)).controls[provider])
+        self.assertFalse(self.store.recent_runs())
 
     def test_test_progress_and_failure_show_without_claiming_recipient_received(self):
         self.store.activity.set_channel('pushplus', CONFIGS['pushplus'])

@@ -56,6 +56,7 @@ if (notificationSettings) {
         if (button) {
           button.disabled = !state.enabled || pending(channel);
           button.textContent = pending(channel) ? '测试中…' : '发送测试通知';
+          button.title = state.enabled ? '使用已保存的配置发送' : '请先展开此渠道并保存配置';
         }
         const notice = document.querySelector('[data-notification-test-notice="' + state.test_id + '"]');
         if (notice) {
