@@ -161,14 +161,36 @@ def create_app(overrides=None):
     def system_update():
         return render_template("system_update.html")
 
+    def notification_channels():
+        states = {
+            'unconfigured': ('未配置', '', 'muted'),
+            'untested': ('待测试', '配置已保存，点击发送测试通知。', 'muted'),
+            'pending': ('等待测试', '测试已加入推送队列，正在等待发送…', 'muted'),
+            'sending': ('测试发送中', '正在联系推送服务，请稍候…', 'muted'),
+            'sent': ('服务商已接受', '服务商已接受测试通知，请到微信、Telegram 等接收端确认收到。', 'active'),
+            'failed': ('发送未确认', '未确认推送成功，请检查密钥、接收端设置及服务器网络后重试。', 'warning'),
+            'off': ('测试已取消', '请重新发送测试通知。', 'muted'),
+        }
+        channels = store.activity.channels()
+        for channel in channels:
+            label, message, tone = states[channel['test_status']]
+            channel.update(test_label=label, test_message=message, test_tone=tone,
+                           test_time=display_time(channel['test_created'], app.config['DEFAULT_TIMEZONE']) if channel['test_created'] else '')
+        return channels
+
     @app.get('/notifications')
     def notifications():
         items = store.activity.inbox()
         for item in items:
             item['time'] = display_time(item['created'], app.config['DEFAULT_TIMEZONE'])
-        channels = store.activity.channels()
+        channels = notification_channels()
         return render_template('notifications.html', items=items, channels=channels,
                                channel_count=sum(c['enabled'] for c in channels))
+
+    @app.get('/notifications/channels/status')
+    def notifications_status():
+        fields = ('provider', 'enabled', 'test_id', 'test_status', 'test_label', 'test_message', 'test_tone', 'test_time')
+        return {'channels': [{key: channel[key] for key in fields} for channel in notification_channels()]}
 
     @app.post('/notifications/channels/<provider>')
     def notifications_channel(provider):
@@ -183,7 +205,7 @@ def create_app(overrides=None):
     def notifications_test(provider):
         try:
             store.activity.queue_test(provider)
-            flash('测试已加入推送队列，稍后刷新查看提交结果，并到接收端确认消息。', 'success')
+            flash('测试已加入推送队列，页面会自动更新结果，请到接收端确认消息。', 'success')
         except ValueError as exc:
             flash(str(exc), 'error')
         return redirect(url_for('notifications'))

@@ -10,6 +10,72 @@ document.querySelectorAll('form[data-busy]').forEach((form) => {
   });
 });
 
+const notificationSettings = document.querySelector('[data-notifications-status-url]');
+if (notificationSettings) {
+  const channels = [...notificationSettings.querySelectorAll('[data-notification-channel]')];
+  const pending = (channel) => ['pending', 'sending'].includes(channel.dataset.testStatus);
+  const deadline = Date.now() + 90000;
+  let stopped = false;
+  let failures = 0;
+  const pause = () => {
+    channels.filter(pending).forEach((channel) => {
+      const result = channel.querySelector('[data-notification-test-result]');
+      if (result) {
+        result.textContent = '暂未取得测试结果，请稍后刷新查看；本次测试不会自动重发。';
+        result.dataset.state = 'error';
+      }
+      const button = channel.querySelector('[data-notification-test] button');
+      if (button) { button.disabled = false; button.textContent = '发送测试通知'; }
+    });
+  };
+  const poll = async () => {
+    if (stopped || !channels.some(pending)) return;
+    if (Date.now() >= deadline) { pause(); return; }
+    try {
+      const response = await fetch(notificationSettings.dataset.notificationsStatusUrl, {
+        headers: {Accept: 'application/json'}, cache: 'no-store',
+        signal: AbortSignal.timeout(10000),
+      });
+      if (response.redirected) { window.location.reload(); return; }
+      if (!response.ok) throw new Error('status unavailable');
+      const payload = await response.json();
+      if (stopped) return;
+      payload.channels.forEach((state) => {
+        const channel = channels.find((item) => item.dataset.notificationChannel === state.provider);
+        if (!channel) return;
+        const badge = channel.querySelector('[data-notification-test-badge]');
+        badge.textContent = state.test_label;
+        badge.className = 'badge badge-' + state.test_tone;
+        const result = channel.querySelector('[data-notification-test-result]');
+        if (result) {
+          result.textContent = (state.test_time ? state.test_time + ' · ' : '') + state.test_message;
+          result.dataset.state = state.test_status === 'failed' ? 'error' : 'ok';
+        }
+        channel.dataset.testStatus = state.test_status;
+        const button = channel.querySelector('[data-notification-test] button');
+        if (button) {
+          button.disabled = !state.enabled || pending(channel);
+          button.textContent = pending(channel) ? '测试中…' : '发送测试通知';
+        }
+        const notice = document.querySelector('[data-notification-test-notice="' + state.test_id + '"]');
+        if (notice) {
+          const labels = {pending: '待推送', sending: '提交中', sent: '已提交推送', failed: '推送未确认', off: '已取消'};
+          notice.querySelectorAll('[data-notification-delivery]').forEach((label) => {
+            label.textContent = labels[state.test_status] || '未知';
+          });
+        }
+      });
+      failures = 0;
+    } catch {
+      failures += 1;
+      if (failures >= 4) { pause(); return; }
+    }
+    if (!stopped && channels.some(pending)) window.setTimeout(poll, 2000);
+  };
+  window.addEventListener('pagehide', () => { stopped = true; });
+  if (channels.some(pending)) window.setTimeout(poll, 1000);
+}
+
 const taskToolbar = document.querySelector('[data-task-toolbar]');
 const taskGrid = document.querySelector('.task-grid');
 if (taskToolbar && taskGrid) {

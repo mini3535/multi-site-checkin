@@ -120,7 +120,18 @@ class Activity:
     def channels(self):
         with self.store.connect() as db:
             enabled = {r['provider'] for r in db.execute('SELECT provider FROM notice_channels')}
-        return [{'provider': key, **info, 'enabled': key in enabled} for key, info in CHANNELS.items()]
+            tests = {r['provider']: dict(r) for r in db.execute(
+                "SELECT d.provider,d.status,n.id,n.created FROM notice_deliveries d "
+                "JOIN notices n ON n.id=d.notice_id JOIN notice_channels c "
+                "ON c.provider=d.provider AND c.version=d.version WHERE n.kind='test' ORDER BY n.id")}
+        channels = []
+        for key, info in CHANNELS.items():
+            test = tests.get(key) if key in enabled else None
+            channels.append({'provider': key, **info, 'enabled': key in enabled,
+                             'test_status': test['status'] if test else 'untested' if key in enabled else 'unconfigured',
+                             'test_id': test['id'] if test else None,
+                             'test_created': test['created'] if test else None})
+        return channels
 
     def set_channel(self, provider, values, remove=False):
         if provider not in CHANNELS:
@@ -136,7 +147,10 @@ class Activity:
                 if previous == config:
                     return
                 sealed = self.store.cipher.encrypt(json.dumps(config).encode())
-                db.execute('INSERT OR REPLACE INTO notice_channels VALUES(?,?,?)', (provider, sealed, old['version'] + 1 if old else 1))
+                # Re-enabling a removed channel must not reuse an earlier test's version.
+                last_version = db.execute('SELECT coalesce(max(version),0) FROM notice_deliveries WHERE provider=?', (provider,)).fetchone()[0]
+                version = max(last_version, old['version'] if old else 0) + 1
+                db.execute('INSERT OR REPLACE INTO notice_channels VALUES(?,?,?)', (provider, sealed, version))
             affected = [r[0] for r in db.execute("SELECT notice_id FROM notice_deliveries WHERE provider=? AND status='pending'", (provider,))]
             db.execute("UPDATE notice_deliveries SET status='off' WHERE provider=? AND status='pending'", (provider,))
             for notice_id in affected:

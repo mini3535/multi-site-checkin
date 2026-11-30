@@ -86,6 +86,87 @@ class NotificationFlowTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.store.activity.queue_test('pushplus')
         with self.assertRaises(ValueError): self.store.activity.queue_test('serverchan')
 
+    def test_visible_test_controls_and_private_status_endpoint(self):
+        self.store.activity.set_channel('pushplus', CONFIGS['pushplus'])
+        html = self.client.get('/notifications').get_data(as_text=True)
+        self.assertIn('1 个已配置', html)
+        self.assertNotIn('已连接', html)
+        self.assertIn('data-notification-test', html)
+        self.assertIn('发送测试通知', html)
+        response = self.client.get('/notifications/channels/status')
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        channels = {channel['provider']: channel for channel in response.json['channels']}
+        self.assertEqual(channels['pushplus']['test_status'], 'untested')
+        self.assertEqual(channels['pushplus']['test_label'], '待测试')
+        self.assertEqual(channels['telegram']['test_status'], 'unconfigured')
+        for channel in channels.values():
+            self.assertEqual(set(channel), {'provider', 'enabled', 'test_id', 'test_status', 'test_label',
+                                            'test_message', 'test_tone', 'test_time'})
+        self.assertNotIn(CONFIGS['pushplus']['token'], response.get_data(as_text=True))
+        self.assertEqual(self.app.test_client().get('/notifications/channels/status').status_code, 302)
+        self.assertEqual(self.client.post('/notifications/channels/pushplus/test').status_code, 400)
+        self.assertFalse(self.store.activity.inbox())
+
+    def test_test_progress_and_failure_show_without_claiming_recipient_received(self):
+        self.store.activity.set_channel('pushplus', CONFIGS['pushplus'])
+        self.store.activity.queue_test('pushplus')
+
+        def status():
+            return next(channel for channel in self.client.get('/notifications/channels/status').json['channels']
+                        if channel['provider'] == 'pushplus')
+
+        self.assertEqual(status()['test_status'], 'pending')
+        self.assertTrue(status()['test_time'])
+
+        def send(*args, **kwargs):
+            self.assertEqual(status()['test_status'], 'sending')
+            return Mock(returncode=0)
+
+        with patch('autosign.activity.subprocess.run', side_effect=send):
+            self.store.activity.send_next()
+        self.assertEqual(status()['test_status'], 'sent')
+        self.assertEqual(status()['test_label'], '服务商已接受')
+        self.assertIn('接收端确认', status()['test_message'])
+        self.assertNotIn('已收到', status()['test_message'])
+        self.store.activity.mark_seen(self.store.activity.inbox()[0]['id'])
+        self.assertEqual(status()['test_status'], 'sent')
+        # A newer failed test must replace a previously successful result.
+        with self.store.connect() as db:
+            db.execute("UPDATE notices SET created='2000-01-01T00:00:00+00:00' WHERE kind='test'")
+        self.store.activity.queue_test('pushplus')
+        with patch('autosign.activity.subprocess.run', side_effect=TimeoutError):
+            self.store.activity.send_next()
+        self.assertEqual(status()['test_status'], 'failed')
+        self.assertIn('服务器网络', status()['test_message'])
+        self.assertIn('发送未确认', self.client.get('/notifications').get_data(as_text=True))
+        self.assertFalse(self.store.recent_runs())
+
+    def test_only_tests_for_current_configuration_count_and_readding_never_reuses_success(self):
+        self.store.activity.set_channel('pushplus', CONFIGS['pushplus'])
+
+        def status():
+            return next(channel['test_status'] for channel in self.store.activity.channels()
+                        if channel['provider'] == 'pushplus')
+
+        # Routine delivery success is not a manual connection test.
+        self.finish('failed')
+        with patch('autosign.activity.subprocess.run', return_value=Mock(returncode=0)):
+            self.store.activity.send_next()
+        self.assertEqual(status(), 'untested')
+        self.store.activity.queue_test('pushplus')
+        with patch('autosign.activity.subprocess.run', return_value=Mock(returncode=0)):
+            self.store.activity.send_next()
+        self.assertEqual(status(), 'sent')
+        self.store.activity.set_channel('pushplus', {})
+        self.assertEqual(status(), 'sent')
+        self.store.activity.set_channel('pushplus', {'token': 'different-fixture-token'})
+        self.assertEqual(status(), 'untested')
+        self.store.activity.set_channel('pushplus', {}, remove=True)
+        self.assertEqual(status(), 'unconfigured')
+        self.store.activity.set_channel('pushplus', CONFIGS['pushplus'])
+        self.assertEqual(status(), 'untested')
+        self.assertIsNone(next(c['test_created'] for c in self.store.activity.channels() if c['provider'] == 'pushplus'))
+
     def test_failure_does_not_stop_other_channels_and_never_replays_unknown_result(self):
         for provider in ('pushplus','telegram'): self.store.activity.set_channel(provider,CONFIGS[provider])
         self.finish('failed')
