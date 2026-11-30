@@ -1,1 +1,14 @@
-{% if run and (run.reward is not none or run.balance_after is not none or run.balance_before is not none) %}<p class="run-amounts">{% if run.reward is not none %}<span>本次收益 <strong>+{{ run.reward }}</strong></span>{% endif %}{% if run.balance_after is not none %}<span>账号余额 <strong>{{ run.balance_after }}</strong></span>{% elif run.balance_before is not none %}<span>执行前余额 <strong>{{ run.balance_before }}</strong></span>{% endif %}</p>{% endif %}
+{% set observation = balance_observation|default(none) %}
+{% set refresh_url = balance_refresh|default(none) %}
+{% if observation or refresh_url or (run and (run.status in ['success', 'already_done'] or run.reward is not none or run.balance_after is not none or run.balance_before is not none)) %}
+<div class="run-amounts">
+  {% if run and run.reward is not none %}<span>本次收益 <strong>+{{ run.reward }}</strong></span>
+  {% elif run and run.status == 'already_done' %}<span title="本次没有重复领取；旧执行记录未保存的收益不会补算。">本次收益 <span class="muted">未重复领取</span></span>
+  {% else %}<span title="网站未返回金额，或这条旧记录尚未保存金额。不会将余额变化当作签到收益。">本次收益 <span class="muted">未读取</span></span>{% endif %}
+  {% if observation %}<span title="只读查询时间：{{ observation.observed_at }}">账号余额 <strong>{{ observation.amount }}</strong></span>
+  {% elif run and run.balance_after is not none %}<span>账号余额 <strong>{{ run.balance_after }}</strong></span>
+  {% elif run and run.balance_before is not none %}<span>执行前余额 <strong>{{ run.balance_before }}</strong></span>
+  {% else %}<span title="网站未返回余额，或旧记录没有保存余额。接口任务可点击读取余额；网页任务需配置余额元素。">账号余额 <span class="muted">未读取</span></span>{% endif %}
+  {% if refresh_url %}<form method="post" action="{{ refresh_url }}" data-busy="读取中…"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="text-button" type="submit" title="只查询当前账号，不签到、不续期、不改变每日计划。">读取余额</button></form>{% endif %}
+</div>
+{% endif %}

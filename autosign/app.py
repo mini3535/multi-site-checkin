@@ -166,7 +166,27 @@ def create_app(overrides=None):
         items = store.activity.inbox()
         for item in items:
             item['time'] = display_time(item['created'], app.config['DEFAULT_TIMEZONE'])
-        return render_template('notifications.html', items=items, has_webhook=store.activity.has_webhook())
+        channels = store.activity.channels()
+        return render_template('notifications.html', items=items, channels=channels,
+                               channel_count=sum(c['enabled'] for c in channels))
+
+    @app.post('/notifications/channels/<provider>')
+    def notifications_channel(provider):
+        try:
+            store.activity.set_channel(provider, request.form, remove=request.form.get('remove') == '1')
+            flash('通知渠道已关闭。' if request.form.get('remove') == '1' else '通知配置已保存。可以发送测试通知。', 'success')
+        except ValueError as exc:
+            flash(str(exc), 'error')
+        return redirect(url_for('notifications'))
+
+    @app.post('/notifications/channels/<provider>/test')
+    def notifications_test(provider):
+        try:
+            store.activity.queue_test(provider)
+            flash('测试已加入推送队列，稍后刷新查看提交结果，并到接收端确认消息。', 'success')
+        except ValueError as exc:
+            flash(str(exc), 'error')
+        return redirect(url_for('notifications'))
 
     @app.post('/notifications/read')
     def notifications_read():
@@ -311,6 +331,7 @@ def create_app(overrides=None):
     def index():
         tasks = store.list_tasks()
         latest = store.latest_runs()
+        balances = store.account_balances()
         for task in tasks:
             spec = store.spec(task)
             engine = spec.get("engine", "http")
@@ -324,6 +345,11 @@ def create_app(overrides=None):
             task["edit_endpoint"] = "task_edit" if engine == "http" else "site_edit"
             task["next_run_display"] = display_time(task["next_run_at"], task["timezone"])
             task["last_run"] = latest.get(task["id"])
+            task['balance_url'] = url_for('task_balance', task_id=task['id']) if uses_api(spec) else None
+            observation = balances.get(task['id'])
+            last = task['last_run']
+            task['balance_reading'] = (observation if observation and (not last or last.get('balance_after') is None or
+                observation['observed_at'] >= (last.get('finished_at') or '')) else None)
             task["verified"] = store.verification(task["id"])["ready"] if engine != "http" else False
             status = task["last_run"]["status"] if task["last_run"] else None
             in_progress = status in {"queued", "running"}
@@ -376,6 +402,25 @@ def create_app(overrides=None):
         if task is None:
             abort(404, description="任务不存在。")
         return task
+
+    @app.post('/tasks/<int:task_id>/balance')
+    def task_balance(task_id):
+        task = required_task(task_id)
+        spec = store.spec(task)
+        if not uses_api(spec):
+            abort(400, description='此任务未使用支持只读余额的接口模板。')
+        if not probe_slot.acquire(blocking=False):
+            flash('已有账号检查正在执行，请稍后再试。', 'error')
+            return redirect(url_for('index'))
+        try:
+            from .browser_runner import run_browser
+            result = run_browser(spec, allow_private=app.config['ALLOW_PRIVATE_TARGETS'], read_balance=True)
+            saved = store.save_account_balance(task, result)
+            flash(result['message'] if saved or not result.get('ok') else '网站未返回余额，或账号设置已变化。未重复签到。',
+                  'success' if saved else 'error')
+        finally:
+            probe_slot.release()
+        return redirect(url_for('index'))
 
     def task_form(task_id=None):
         task = required_task(task_id) if task_id is not None else {}

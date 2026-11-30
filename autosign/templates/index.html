@@ -35,7 +35,7 @@
       <div class="task-result">
         {% if task.last_run %}<span class="result-label status-{{ task.last_run.status }}"><span class="result-dot"></span>{{ status_labels.get(task.last_run.status, '待确认') }}</span><span class="task-result-time">{{ task.last_run.started_display }}</span><p title="{{ task.last_run.message }}">{{ task.last_run.message }}</p>
         {% else %}<span class="result-label status-idle"><span class="result-dot"></span>等待首次执行</span><p>可以立即执行一次，确认签到配置。</p>{% endif %}
-        {% with run=task.last_run %}{% include '_run_amounts.html' %}{% endwith %}
+        {% with run=task.last_run, balance_observation=task.balance_reading, balance_refresh=task.balance_url %}{% include '_run_amounts.html' %}{% endwith %}
         {% if task.attention %}<div class="task-guidance"><p title="{{ task.attention_hint }}">{{ task.attention_hint }}</p><a href="{{ task.attention_url }}">{{ task.attention_label }} <span aria-hidden="true">→</span></a></div>{% endif %}
       </div>
       <div class="next-run"><span>下次执行</span><span>{{ task.next_run_display if task.enabled else '任务已暂停' }}</span></div>

@@ -683,7 +683,8 @@ def _run_browser_in_process(spec, allow_private=False, probe=False):
         return {"status": "failed"}
 
 
-def run_browser(spec, allow_private=False, *, probe=False):
+def run_browser(spec, allow_private=False, *, probe=False, read_balance=False):
+    probe = probe or read_balance
     started = time.monotonic()
 
     def result(status, state=None, reason=None):
@@ -697,7 +698,10 @@ def run_browser(spec, allow_private=False, *, probe=False):
 
     try:
         spec = validate_browser_spec(spec, allow_private=allow_private)
-        payload = json.dumps({"spec": spec, "allow_private": bool(allow_private), 'probe': probe}, ensure_ascii=False, allow_nan=False).encode()
+        if read_balance and not uses_api(spec):
+            return result('unsupported', reason='protocol')
+        payload = json.dumps({"spec": spec, "allow_private": bool(allow_private), 'probe': probe,
+                              'read_balance': bool(read_balance)}, ensure_ascii=False, allow_nan=False).encode()
         if len(payload) > MAX_PAYLOAD_BYTES:
             return result("failed")
     except (ValueError, TypeError):
@@ -723,8 +727,8 @@ def run_browser(spec, allow_private=False, *, probe=False):
         state = _state(output["_storage_state"], spec["allowed_hosts"]) if "_storage_state" in output else None
         reason = output.get("reason")
         answer = result(status, state, reason if isinstance(reason, str) else None)
-        if not probe:
-            if uses_api(spec) and '_renewed_state' in output:
+        if not probe or read_balance:
+            if not probe and uses_api(spec) and '_renewed_state' in output:
                 answer['_renewed_state'] = _state(output['_renewed_state'], spec['allowed_hosts'])
             if data := metrics(output.get('metrics')):
                 answer['metrics'] = data
@@ -747,8 +751,11 @@ def _child_main():
         payload = json.loads(raw)
         spec = validate_browser_spec(payload["spec"])
         from .checkin_api import run_api
-        runner = run_api if uses_api(spec) else _run_browser_in_process
-        output = runner(spec, allow_private=payload.get("allow_private") is True, probe=payload.get('probe') is True)
+        if payload.get('read_balance') is True:
+            output = run_api(spec, allow_private=payload.get('allow_private') is True, read_balance=True)
+        else:
+            runner = run_api if uses_api(spec) else _run_browser_in_process
+            output = runner(spec, allow_private=payload.get("allow_private") is True, probe=payload.get('probe') is True)
     except Exception:
         output = {"status": "failed"}
     sys.stdout.write(json.dumps(output, ensure_ascii=False, allow_nan=False))

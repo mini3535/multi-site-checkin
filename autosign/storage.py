@@ -51,6 +51,9 @@ class Store:
             """)
             # Additive migration keeps existing installations and task history.
             db.executescript(SCHEMA)
+            db.execute('''CREATE TABLE IF NOT EXISTS account_balances (
+                task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+                config_revision INTEGER NOT NULL, amount TEXT NOT NULL, observed_at TEXT NOT NULL)''')
             db.execute(rule_library.SCHEMA)
             for table, column, declaration in (
                 ("tasks", "config_revision", "INTEGER NOT NULL DEFAULT 1"),
@@ -62,6 +65,7 @@ class Store:
                 if column not in columns:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
             self.activity.expire(db)
+            self.activity.initialize(db)
         os.chmod(self.path, 0o600)
         # Fail clearly if a persistent database is opened with a different key.
         for task in self.list_tasks():
@@ -114,6 +118,23 @@ class Store:
         with self.connect() as db:
             row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             return dict(row) if row else None
+
+    def account_balances(self):
+        with self.connect() as db:
+            return {r['task_id']: dict(r) for r in db.execute('''SELECT b.* FROM account_balances b
+                JOIN tasks t ON t.id=b.task_id AND t.config_revision=b.config_revision''')}
+
+    def save_account_balance(self, task, result):
+        value = metrics(result.get('metrics')).get('balance_after')
+        if not result.get('ok') or value is None:
+            return False
+        with self.connect() as db:
+            row = db.execute('''INSERT INTO account_balances(task_id,config_revision,amount,observed_at)
+                SELECT id,config_revision,?,? FROM tasks WHERE id=? AND config_revision=?
+                ON CONFLICT(task_id) DO UPDATE SET config_revision=excluded.config_revision,
+                amount=excluded.amount,observed_at=excluded.observed_at''',
+                (value, stamp(), task['id'], task['config_revision']))
+            return bool(row.rowcount)
 
     def save_task(self, fields, spec, task_id=None, now=None, expected_revision=None):
         now = now or utcnow()

@@ -23,6 +23,8 @@ API_MESSAGES = {
     'login_ok': '网站已确认账号登录有效，本次未签到。',
     'page_login_ok': '网页已显示登录后的账号标记，本次未签到。',
     'login_unconfirmed': '没有找到能证明已登录的标记；请在规则中指定仅登录后可见的元素。',
+    'balance_read': '已读取网站返回的当前账号余额，本次没有签到。',
+    'balance_unavailable': '网站未返回可读取的余额，本次没有签到。',
 }
 
 
@@ -71,7 +73,8 @@ class Problem(Exception):
         self.status, self.reason = status, reason
 
 
-def run_api(spec, *, probe=False, allow_private=False, transport=None):
+def run_api(spec, *, probe=False, read_balance=False, allow_private=False, transport=None):
+    probe = probe or read_balance
     base = origin(spec['start_url'])
     if not uses_api(spec) or not base.startswith('https://') or urlsplit(base).port not in (None, 443):
         return {'status': 'unsupported', 'reason': 'protocol'}
@@ -95,7 +98,7 @@ def run_api(spec, *, probe=False, allow_private=False, transport=None):
             reason = 'protocol'
         if reason:
             out['reason'] = reason
-        if not probe and (reported := metrics(values)):
+        if (not probe or read_balance) and (reported := metrics(values)):
             out['metrics'] = reported
         if changed and not probe:
             out['_renewed_state'] = state
@@ -183,6 +186,9 @@ def run_api(spec, *, probe=False, allow_private=False, transport=None):
         except Problem as exc:
             user = renew(exc)
         if probe:
+            if read_balance:
+                values['balance_after'] = user.get('balance')
+                return finish('success', 'balance_read' if amount(user.get('balance')) is not None else 'balance_unavailable')
             return finish('success', 'login_ok')
         if known_id is None:
             known_id = user['id']

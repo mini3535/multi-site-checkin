@@ -1,12 +1,11 @@
 """Per-run diagnostics and a bounded notification inbox, committed with the run."""
 from datetime import timedelta
-from urllib.parse import urlsplit
 import json
 import subprocess
 import sys
 
 from .evidence import image_bytes
-from .runner import _normalize_url
+from .notification_channels import CHANNELS, channel_config, deliver_channel, webhook_url
 from .schedule import stamp, utcnow
 
 SCHEMA = '''
@@ -16,34 +15,45 @@ CREATE TABLE IF NOT EXISTS notices (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id
     kind TEXT NOT NULL, task_name TEXT NOT NULL, message TEXT NOT NULL, created TEXT NOT NULL,
     seen INTEGER NOT NULL DEFAULT 0, delivery TEXT NOT NULL, UNIQUE(run_id,kind));
 CREATE TABLE IF NOT EXISTS notice_config (id INTEGER PRIMARY KEY CHECK(id=1), sealed_url BLOB);
+CREATE TABLE IF NOT EXISTS notice_channels (provider TEXT PRIMARY KEY, sealed_config BLOB NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS notice_deliveries (notice_id INTEGER NOT NULL REFERENCES notices(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL, version INTEGER NOT NULL, status TEXT NOT NULL,
+    PRIMARY KEY(notice_id,provider));
 '''
 ERRORS = {'failed': '签到未成功，请查看执行记录。', 'needs_login': '账号登录已过期，请重新连接。',
           'needs_verification': '网站要求人工验证。', 'unsupported': '该网站的签到方式或活动暂不支持。',
           'interrupted': '签到执行中断，请到官网核对。'}
 
 
-def webhook_url(value):
-    try:
-        url = _normalize_url(value)
-        p = urlsplit(url)
-        if p.scheme == 'https' and p.port in (None, 443):
-            return url
-    except (ValueError, TypeError):
-        pass
-    raise ValueError('请输入有效的公网 HTTPS Webhook 地址。')
-
-
 class Activity:
     def __init__(self, store):
         self.store = store
+
+    def initialize(self, db):
+        """Move the old encrypted webhook once without replaying sent notices."""
+        legacy = db.execute('SELECT sealed_url FROM notice_config WHERE sealed_url IS NOT NULL').fetchone()
+        if legacy:
+            config = {'url': self.store.cipher.decrypt(legacy['sealed_url']).decode()}
+            sealed = self.store.cipher.encrypt(json.dumps(config).encode())
+            db.execute("INSERT OR IGNORE INTO notice_channels VALUES('webhook',?,1)", (sealed,))
+            version = db.execute("SELECT version FROM notice_channels WHERE provider='webhook'").fetchone()[0]
+            db.execute("INSERT OR IGNORE INTO notice_deliveries SELECT id,'webhook',?,'pending' FROM notices WHERE delivery='pending'", (version,))
+            db.execute('UPDATE notice_config SET sealed_url=NULL')
+        # A process may have stopped after a provider accepted a request. Never resend it.
+        db.execute("UPDATE notice_deliveries SET status='failed' WHERE status='sending'")
+        db.execute("UPDATE notices SET delivery='failed' WHERE delivery='sending'")
 
     def expire(self, db):
         db.execute('DELETE FROM run_images WHERE expires<=?', (stamp(),))
 
     def add_notice(self, db, run, kind, message):
-        delivery = 'pending' if db.execute('SELECT 1 FROM notice_config WHERE sealed_url IS NOT NULL').fetchone() else 'off'
-        db.execute('INSERT OR IGNORE INTO notices(run_id,kind,task_name,message,created,delivery) VALUES(?,?,?,?,?,?)',
-                   (run['id'], kind, run['task_name'], message, stamp(), delivery))
+        channels = db.execute('SELECT provider,version FROM notice_channels').fetchall()
+        cursor = db.execute('INSERT OR IGNORE INTO notices(run_id,kind,task_name,message,created,delivery) VALUES(?,?,?,?,?,?)',
+                            (run['id'], kind, run['task_name'], message, stamp(), 'pending' if channels else 'off'))
+        if cursor.rowcount:
+            for channel in channels:
+                db.execute("INSERT INTO notice_deliveries VALUES(?,?,?,'pending')", (cursor.lastrowid, channel['provider'], channel['version']))
         db.execute('DELETE FROM notices WHERE id NOT IN (SELECT id FROM notices ORDER BY id DESC LIMIT 200)')
 
     def record(self, db, run, values, snapshot, result):
@@ -62,11 +72,17 @@ class Activity:
                                (run['id'], stamp(utcnow() + timedelta(days=7)), self.store.cipher.encrypt(raw)))
                     db.execute('DELETE FROM run_images WHERE run_id NOT IN (SELECT run_id FROM run_images ORDER BY run_id DESC LIMIT 20)')
         after = values.get('balance_after')
+        balance_notice = False
         if after is not None:
             last = db.execute('SELECT balance_after FROM runs WHERE task_id=? AND config_revision=? AND id<? AND balance_after IS NOT NULL ORDER BY id DESC LIMIT 1', previous).fetchone()
             before = last['balance_after'] if last else values.get('balance_before')
             if before is not None and before != after:
-                self.add_notice(db, run, 'balance', f'账号余额从 {before} 变为 {after}。')
+                reward = f"本次收益 +{values['reward']}。" if values.get('reward') is not None else ''
+                self.add_notice(db, run, 'balance', reward + f'账号余额从 {before} 变为 {after}。')
+                balance_notice = True
+        if run['status'] == 'success' and not balance_notice:
+            reward = f"本次收益 +{values['reward']}。" if values.get('reward') is not None else '网站未返回本次收益。'
+            self.add_notice(db, run, 'success', '网站已确认签到成功。' + reward)
         self.expire(db)
 
     def image(self, run_id):
@@ -77,7 +93,14 @@ class Activity:
 
     def inbox(self):
         with self.store.connect() as db:
-            return [dict(r) for r in db.execute('SELECT * FROM notices ORDER BY id DESC LIMIT 200')]
+            items = [dict(r) for r in db.execute('SELECT * FROM notices ORDER BY id DESC LIMIT 200')]
+            deliveries = db.execute('SELECT notice_id,provider,status FROM notice_deliveries').fetchall()
+        grouped = {}
+        for row in deliveries:
+            grouped.setdefault(row['notice_id'], []).append({'name': CHANNELS.get(row['provider'], {}).get('name', row['provider']), 'status': row['status']})
+        for item in items:
+            item['deliveries'] = grouped.get(item['id'], [])
+        return items
 
     def unread(self):
         with self.store.connect() as db:
@@ -89,46 +112,92 @@ class Activity:
 
     def has_webhook(self):
         with self.store.connect() as db:
-            return bool(db.execute('SELECT 1 FROM notice_config WHERE sealed_url IS NOT NULL').fetchone())
+            return bool(db.execute("SELECT 1 FROM notice_channels WHERE provider='webhook'").fetchone())
 
     def set_webhook(self, value):
-        sealed = self.store.cipher.encrypt(webhook_url(value).encode()) if value else None
+        self.set_channel('webhook', {'url': value}, remove=not value)
+
+    def channels(self):
         with self.store.connect() as db:
-            db.execute('INSERT OR REPLACE INTO notice_config VALUES(1,?)', (sealed,))
-            db.execute("UPDATE notices SET delivery='off' WHERE delivery='pending'")
+            enabled = {r['provider'] for r in db.execute('SELECT provider FROM notice_channels')}
+        return [{'provider': key, **info, 'enabled': key in enabled} for key, info in CHANNELS.items()]
+
+    def set_channel(self, provider, values, remove=False):
+        if provider not in CHANNELS:
+            raise ValueError('请选择支持的通知渠道。')
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            old = db.execute('SELECT sealed_config,version FROM notice_channels WHERE provider=?', (provider,)).fetchone()
+            if remove:
+                db.execute('DELETE FROM notice_channels WHERE provider=?', (provider,))
+            else:
+                previous = json.loads(self.store.cipher.decrypt(old['sealed_config'])) if old else None
+                config = channel_config(provider, values, previous)
+                if previous == config:
+                    return
+                sealed = self.store.cipher.encrypt(json.dumps(config).encode())
+                db.execute('INSERT OR REPLACE INTO notice_channels VALUES(?,?,?)', (provider, sealed, old['version'] + 1 if old else 1))
+            affected = [r[0] for r in db.execute("SELECT notice_id FROM notice_deliveries WHERE provider=? AND status='pending'", (provider,))]
+            db.execute("UPDATE notice_deliveries SET status='off' WHERE provider=? AND status='pending'", (provider,))
+            for notice_id in affected:
+                self._delivery_status(db, notice_id)
+
+    @staticmethod
+    def _delivery_status(db, notice_id):
+        states = {r[0] for r in db.execute('SELECT status FROM notice_deliveries WHERE notice_id=?', (notice_id,))}
+        status = ('pending' if 'pending' in states else 'sending' if 'sending' in states else
+                  'failed' if 'failed' in states else 'sent' if 'sent' in states else 'off')
+        db.execute('UPDATE notices SET delivery=? WHERE id=?', (status, notice_id))
+
+    def queue_test(self, provider):
+        if provider not in CHANNELS:
+            raise ValueError('请选择支持的通知渠道。')
+        with self.store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            channel = db.execute('SELECT version FROM notice_channels WHERE provider=?', (provider,)).fetchone()
+            if channel is None:
+                raise ValueError('请先保存这个渠道的配置，再发送测试通知。')
+            name = CHANNELS[provider]['name']
+            recent = stamp(utcnow() - timedelta(seconds=60))
+            if db.execute("SELECT 1 FROM notices WHERE kind='test' AND task_name=? AND created>?", (name, recent)).fetchone():
+                raise ValueError('测试已提交，请等待一分钟后再试。')
+            # Negative run IDs distinguish tests without changing actual task/run history.
+            test_id = -db.execute('SELECT coalesce(max(id),0)+1 FROM notices').fetchone()[0]
+            row = db.execute("INSERT INTO notices(run_id,kind,task_name,message,created,delivery) VALUES(?,'test',?,?,?,'pending')",
+                             (test_id, name, '通知渠道测试。这条消息不包含网站密码、会话或截图。', stamp()))
+            db.execute("INSERT INTO notice_deliveries VALUES(?,?,?,'pending')", (row.lastrowid, provider, channel['version']))
+            db.execute('DELETE FROM notices WHERE id NOT IN (SELECT id FROM notices ORDER BY id DESC LIMIT 200)')
 
     def send_next(self):
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute("SELECT n.id,n.kind,n.task_name,n.message,n.run_id,c.sealed_url FROM notices n,notice_config c WHERE n.delivery='pending' AND c.sealed_url IS NOT NULL ORDER BY n.id LIMIT 1").fetchone()
+            row = db.execute("SELECT n.id,n.kind,n.task_name,n.message,n.run_id,d.provider,c.sealed_config FROM notice_deliveries d JOIN notices n ON n.id=d.notice_id JOIN notice_channels c ON c.provider=d.provider AND c.version=d.version WHERE d.status='pending' ORDER BY n.id,d.provider LIMIT 1").fetchone()
             if not row:
                 return
-            db.execute("UPDATE notices SET delivery='sending' WHERE id=?", (row['id'],))
+            db.execute("UPDATE notice_deliveries SET status='sending' WHERE notice_id=? AND provider=?", (row['id'], row['provider']))
+            self._delivery_status(db, row['id'])
         ok = False
         try:
-            url = self.store.cipher.decrypt(row['sealed_url']).decode()
+            config = json.loads(self.store.cipher.decrypt(row['sealed_config']))
             payload = {k: row[k] for k in ('kind', 'task_name', 'message', 'run_id')}
             result = subprocess.run([sys.executable, '-m', 'autosign.activity', '--send'],
-                                    input=json.dumps([url, payload]).encode(), timeout=12,
+                                    input=json.dumps([row['provider'], config, payload]).encode(), timeout=12,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             ok = result.returncode == 0
         except Exception:
             pass
         with self.store.connect() as db:
-            db.execute('UPDATE notices SET delivery=? WHERE id=?', ('sent' if ok else 'failed', row['id']))
+            db.execute('UPDATE notice_deliveries SET status=? WHERE notice_id=? AND provider=?', ('sent' if ok else 'failed', row['id'], row['provider']))
+            self._delivery_status(db, row['id'])
 
 
 def deliver(url, payload):
-    from .site_adapters import _fetch
-    url = webhook_url(url)
-    reply = _fetch('POST', url, {'Content-Type': 'application/json'}, json.dumps(payload, ensure_ascii=False),
-                   allow_private=False, allowed_requests={('POST', url)})
-    return 200 <= reply['status_code'] < 300
+    return deliver_channel('webhook', {'url': url}, payload)
 
 
 if __name__ == '__main__' and sys.argv[1:] == ['--send']:
     try:
-        sent = deliver(*json.loads(sys.stdin.buffer.read(16384)))
+        sent = deliver_channel(*json.loads(sys.stdin.buffer.read(16384)))
     except Exception:
         sent = False
     sys.exit(0 if sent else 1)

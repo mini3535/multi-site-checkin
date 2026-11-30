@@ -1,11 +1,12 @@
 """Documented responses from a local, scripted provider; never use a real account."""
 from copy import deepcopy
+from io import BytesIO, StringIO
 import json
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
-from autosign.browser_runner import validate_browser_spec
+from autosign.browser_runner import _child_main, run_browser, validate_browser_spec
 from autosign.checkin_api import CHECKIN, PROFILE, REFRESH, amount, run_api, uses_api
 
 
@@ -36,6 +37,36 @@ class ApiCheckinTests(unittest.TestCase):
             self.assertEqual(out['status'],expected)
             self.assertEqual(calls,[('GET',PROFILE)])
             self.assertNotIn('_renewed_state',out)
+
+    def test_read_balance_only_reads_profile_and_never_renews_or_claims(self):
+        for response, status, expected in (
+            (ok({'id':19,'balance':'0.0000'}),'success',{'balance_after':'0'}),
+            (ok({'id':19,'balance':'18.25'}),'success',{'balance_after':'18.25'}),
+            (ok({'id':19}),'success',{}),
+            (ok({'id':20,'balance':'99'}),'needs_login',{}),
+            ({'status_code':401},'needs_login',{}),
+        ):
+            transport=Mock(return_value=response)
+            result=run_api(spec(),read_balance=True,transport=transport)
+            self.assertEqual(result['status'],status)
+            self.assertEqual(result.get('metrics',{}),expected)
+            transport.assert_called_once()
+            self.assertEqual((transport.call_args.args[0],urlsplit(transport.call_args.args[1]).path),('GET',PROFILE))
+            self.assertNotIn('_renewed_state',result)
+
+    def test_balance_read_crosses_the_process_boundary_as_a_read_only_operation(self):
+        answer={'status':'success','reason':'balance_read','metrics':{'balance_after':'12.5'}}
+        child=Mock(returncode=0); child.communicate.return_value=(json.dumps(answer).encode(),b''); child.poll.return_value=0
+        with patch('autosign.browser_runner.subprocess.Popen',return_value=child):
+            result=run_browser(spec(),read_balance=True)
+        self.assertEqual(result['metrics'],{'balance_after':'12.5'})
+        payload=json.loads(child.communicate.call_args.args[0])
+        self.assertTrue(payload['probe']); self.assertTrue(payload['read_balance'])
+        stdout=StringIO()
+        with patch('sys.stdin',Mock(buffer=BytesIO(json.dumps(payload).encode()))), patch('sys.stdout',stdout), patch('autosign.checkin_api.run_api',return_value=answer) as api:
+            _child_main()
+        self.assertTrue(api.call_args.kwargs['read_balance'])
+        self.assertEqual(json.loads(stdout.getvalue()),answer)
 
     def test_already_done_and_unavailable_never_write(self):
         for data,status in (({'enabled':True,'claimed_today':True},'already_done'),

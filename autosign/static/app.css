@@ -135,6 +135,9 @@ input,textarea,select{border-color:#cbd8dc;border-radius:7px;background:#fff}inp
 
 .run-amounts {display:flex;flex-wrap:wrap;gap:.4rem 1.2rem;align-items:center;font-variant-numeric:tabular-nums}
 .run-amounts strong {color:var(--ink,#162f37)}
+.run-amounts{margin:6px 0 0;font-size:11px;line-height:1.6;gap:4px 12px}
+.run-amounts form{margin:0}.run-amounts .text-button{margin:0;padding:0;font-size:11px}
+.notification-channel .details-content{max-width:640px}.notification-channel summary .badge{margin-left:8px}
 .notice-list {list-style:none;padding:0;margin:1.2rem 0}
 .notice-list li {padding:1rem 0;border-bottom:1px solid #dbe4e7;display:flex;justify-content:space-between;align-items:baseline;gap:1rem;flex-wrap:wrap}
 .notice-list p {margin:.4rem 0}.notice-list small {color:#50636b}

@@ -56,12 +56,34 @@ class ActivityFlowTests(unittest.TestCase):
         self.assertNotIn(url.encode(),self.store.path.read_bytes())
         with patch('autosign.activity.subprocess.run',return_value=Mock(returncode=1)) as send:
             self.store.activity.send_next(); self.store.activity.send_next()
-            send.assert_called_once(); dest,body=json.loads(send.call_args.kwargs['input']); self.assertEqual(dest,url)
+            send.assert_called_once(); provider,config,body=json.loads(send.call_args.kwargs['input'])
+            self.assertEqual(provider,'webhook'); self.assertEqual(config,{'url':url})
             self.assertEqual(set(body),{'kind','message','task_name','run_id'}); self.assertNotIn('fixture-access',json.dumps(body))
         self.assertEqual(self.store.activity.inbox()[0]['delivery'],'failed')
         with patch('autosign.site_adapters._fetch',return_value={'status_code':302}) as fetch:
             self.assertFalse(deliver(url,{})); self.assertFalse(fetch.call_args.kwargs['allow_private'])
             self.assertEqual(fetch.call_args.kwargs['allowed_requests'],{('POST',url)})
+
+    def test_legacy_record_shows_amount_slots_and_balance_refresh_is_read_only(self):
+        run_id=self.finish('already_done')
+        html=self.client.get('/').get_data(as_text=True)
+        self.assertIn('本次收益',html); self.assertIn('账号余额',html); self.assertIn('未读取',html)
+        original=self.store.get_task(self.task); original_runs=self.store.recent_runs()
+        with patch('autosign.browser_runner.run_browser',return_value={
+            'ok':True,'message':'已读取当前余额，本次未签到。','metrics':{'balance_after':'12.5'}}) as runner:
+            response=self.client.post(f'/tasks/{self.task}/balance',data={'csrf_token':self.csrf},follow_redirects=True)
+        self.assertIn('12.5',response.get_data(as_text=True))
+        self.assertTrue(runner.call_args.kwargs['read_balance'])
+        self.assertEqual(self.store.get_task(self.task),original)
+        self.assertEqual(self.store.recent_runs(),original_runs)
+        self.assertIsNone(self.store.recent_runs()[0]['reward'])
+        self.assertEqual(self.store.recent_runs()[0]['id'],run_id)
+        self.assertEqual(self.client.post(f'/tasks/{self.task}/balance').status_code,400)
+        self.assertEqual(self.app.test_client().post(f'/tasks/{self.task}/balance').status_code,302)
+        changed=spec(); changed['storage_state']['origins'][0]['localStorage'][0]['value']='fixture-other-account'
+        self.store.save_task(self.fields,changed,self.task)
+        self.assertNotIn(self.task,self.store.account_balances())
+        self.assertFalse(self.store.save_account_balance(original,{'ok':True,'metrics':{'balance_after':'90'}}))
 
     def test_failure_evidence_is_private_encrypted_expiring_and_not_public_static(self):
         cfg = spec('https://forum.example',checkin_template='page',failure_screenshot=True); self.store.save_task(self.fields,cfg,self.task)
