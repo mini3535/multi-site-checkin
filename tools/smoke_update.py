@@ -87,15 +87,17 @@ def outside():
         source_id = run(["docker", "image", "inspect", "--format", "{{.Id}}", image])
         baseline_file = root / "Baseline.Dockerfile"
         baseline_file.write_text("FROM " + image + "\nENV AUTOSIGN_BUILD_REVISION=" + OLD + "\n")
-        run(["docker", "buildx", "build", "--load", "-f", str(baseline_file), "-t", baseline, "."])
+        # Fixtures extend a locally loaded, deliberately unpublished image.
+        # The daemon builder can resolve it; the isolated cache builder cannot.
+        run(["docker", "buildx", "build", "--builder", "default", "--load", "-f", str(baseline_file), "-t", baseline, "."])
         bad_file = root / "Bad.Dockerfile"
         bad_command = "import sqlite3; c=sqlite3.connect('/data/autosign.db'); c.execute(\"UPDATE update_fixture SET value='bad-migration'\"); c.commit(); raise SystemExit(1)"
         bad_file.write_text("FROM " + image + "\nENV AUTOSIGN_BUILD_REVISION=" + BAD + "\nCMD " + json.dumps(["python", "-c", bad_command]) + "\n")
-        run(["docker", "buildx", "build", "--load", "-f", str(bad_file), "-t", bad_tag, "."])
+        run(["docker", "buildx", "build", "--builder", "default", "--load", "-f", str(bad_file), "-t", bad_tag, "."])
         bad_id = run(["docker", "image", "inspect", "--format", "{{.Id}}", bad_tag])
         obsolete_file = root / "Obsolete.Dockerfile"
         obsolete_file.write_text("FROM " + image + "\nENV AUTOSIGN_BUILD_REVISION=" + "e" * 40 + "\n")
-        obsolete_id = run(["docker", "buildx", "build", "--load", "--quiet", "--build-arg", "SOURCE_DATE_EPOCH=1",
+        obsolete_id = run(["docker", "buildx", "build", "--builder", "default", "--load", "--quiet", "--build-arg", "SOURCE_DATE_EPOCH=1",
                            "-f", str(obsolete_file), "."])
         config = run(["docker", "run", "--rm", image, "python", "init_config.py"])
         (root / ".env").write_text(config + "\nCOMPOSE_PROJECT_NAME=autosign-update-" + fixture_id + "\nPORT=18080\n")
