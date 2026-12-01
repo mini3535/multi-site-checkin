@@ -4,7 +4,7 @@
 <a class="back-link" href="{{ url_for('index') }}"><span aria-hidden="true">←</span> 返回任务总览</a>
 {% include '_setup_steps.html' %}
 <section class="page-heading catalog-heading">
-  <div><p class="eyebrow">CHOOSE YOUR WEBSITE</p><h1>添加签到网站<span class="heading-dot">.</span></h1><p class="muted">每添加一次，对应一个网站的一个账号。多账号请分别创建。</p></div>
+  <div><h1>添加签到网站</h1><p class="muted">每添加一次，对应一个网站的一个账号。多账号请分别创建。</p></div>
   <a class="button button-secondary" href="{{ url_for('connection_help') }}#add-website">首次使用指引 <span aria-hidden="true">→</span></a>
 </section>
 {% if error %}<div class="flash flash-error" role="alert">{{ error }}</div>{% endif %}

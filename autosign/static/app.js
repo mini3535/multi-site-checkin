@@ -569,3 +569,19 @@ if (ruleLibrary) {
     finally { button.disabled = false; }
   });
 }
+
+document.querySelectorAll('.header-nav').forEach((nav) => {
+  const updateEdges = () => {
+    const max = nav.scrollWidth - nav.clientWidth;
+    nav.classList.toggle('can-scroll-left', max > 1 && nav.scrollLeft > 1);
+    nav.classList.toggle('can-scroll-right', max > 1 && nav.scrollLeft < max - 1);
+  };
+  const current = nav.querySelector('[aria-current="page"]');
+  if (current && nav.scrollWidth > nav.clientWidth) {
+    const offset = current.getBoundingClientRect().left - nav.getBoundingClientRect().left;
+    nav.scrollLeft += offset - (nav.clientWidth - current.offsetWidth) / 2;
+  }
+  updateEdges();
+  nav.addEventListener('scroll', updateEdges, { passive: true });
+  window.addEventListener('resize', updateEdges);
+});

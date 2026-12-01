@@ -2,7 +2,7 @@
 {% block title %}完成账号登录 · 签到助手{% endblock %}
 {% block content %}
 {% include '_setup_steps.html' %}
-<div class="form-heading"><p class="eyebrow">CONNECT ACCOUNT</p><h1>完成账号登录<span class="heading-dot">.</span></h1><p class="muted">{{ name }} · 请在下方{{ '网站' if generic else '星驰' }}网页中完成登录、验证码或二次验证。</p></div>
+<div class="form-heading"><h1>完成账号登录</h1><p class="muted">{{ name }} · 请在下方{{ '网站' if generic else '星驰' }}网页中完成登录、验证码或二次验证。</p></div>
 <section class="account-window" data-account-login="{{ url_for('account_login_page', login_id=login_id) }}" aria-busy="true">
   <p class="login-window-status" role="status" aria-live="polite">正在读取登录画面…</p>
   <p class="field-help">{% if generic %}已打开你填写的网站，系统尝试填入账号和密码。请在画面中点击网站的登录按钮；如果未自动填入，可点击对应输入框，在下方输入并发送。完成网站验证、确认已登录后，勾选确认并保存会话。此操作不会录制签到步骤。{% else %}邮箱和密码已填入官网。若尚未提交，请在画面中点击“登录”；网站要求验证时由你完成。进入仪表盘后，点击下方“保存账号，验证签到”。此步骤只连接账号。{% endif %}</p>

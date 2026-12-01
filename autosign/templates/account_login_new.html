@@ -3,7 +3,7 @@
 {% block content %}
 <a class="back-link" href="{{ url_for('index') if editing else url_for('site_catalog') }}">← {{ '返回任务总览' if editing else '返回网站目录' }}</a>
 {% include '_setup_steps.html' %}
-<div class="form-heading site-form-heading"><p class="eyebrow">LOGIN ACCOUNT</p><h1>登录星驰账号<span class="heading-dot">.</span></h1><p class="muted">签到页面和规则已预设，登录后即可验证签到。</p></div>
+<div class="form-heading site-form-heading"><h1>登录星驰账号</h1><p class="muted">签到页面和规则已预设，登录后即可验证签到。</p></div>
 <div class="catalog-note"><span class="note-symbol" aria-hidden="true">i</span><p>使用星驰网站的邮箱和密码登录。密码只用于这次连接，系统仅加密保存登录会话。网站要求验证码或二次验证时，请在下一页的登录画面中完成。Linux.do 等第三方登录暂请使用<a href="{{ url_for('site_new', site_id='custom') }}">完整会话连接</a>。</p></div>
 {% if error %}<div class="flash flash-error" role="alert">{{ error }}</div>{% endif %}
 {% include '_pending_login.html' %}

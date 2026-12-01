@@ -4,7 +4,7 @@
 {% block content %}
 {% set status_labels = {'queued': '等待执行', 'running': '执行中', 'success': '已成功', 'already_done': '今日已签到', 'needs_login': '需要重新登录', 'needs_verification': '需要人工验证', 'unsupported': '需要调整配置', 'failed': '未成功', 'interrupted': '已中断'} %}
 <section class="page-heading">
-  <div><h1>任务总览<span class="heading-dot">.</span></h1><p class="muted">账号状态、签到收益和每日计划，一眼查看。</p></div>
+  <div><h1>任务总览</h1><p class="muted">账号状态、签到收益和每日计划，一眼查看。</p></div>
   <div class="heading-actions"><a href="{{ url_for('site_catalog') }}" class="button button-primary"><span class="plus" aria-hidden="true">＋</span> 添加签到网站</a></div>
 </section>
 <section class="dashboard-summary" aria-label="签到任务概况">
@@ -30,7 +30,7 @@
   <div class="task-grid">
     {% for task in tasks %}
     <article class="task-card {% if not task.enabled %}task-paused{% endif %}" data-task-card data-task-id="{{ task.id }}" data-task-run-id="{{ task.last_run.id if task.last_run else '' }}" data-task-run-status="{{ task.last_run.status if task.last_run else 'idle' }}" data-task-attention="{{ 'true' if task.attention else 'false' }}" data-task-enabled="{{ 'true' if task.enabled else 'false' }}" data-task-search="{{ (task.name ~ ' ' ~ task.site_name ~ ' ' ~ task.url ~ ' ' ~ (task.last_run.message if task.last_run else ''))|lower }}">
-      <div class="task-card-heading"><div class="task-icon" aria-hidden="true">{{ task.name[:1] }}</div><div class="task-identity"><h3 title="{{ task.name }}">{{ task.name }}</h3><p class="task-url" title="{{ task.url.split('?')[0] }}">{% if task.site_name %}<span class="task-site-name">{{ task.site_name }}</span> · {% endif %}{{ task.url.split('?')[0] }}</p></div>{% if task.attention %}<span class="badge badge-attention">待处理</span>{% endif %}<span class="badge {% if task.enabled %}badge-active{% else %}badge-muted{% endif %}">{{ '已启用' if task.enabled else '已暂停' }}</span></div>
+      <div class="task-card-heading"><div class="task-icon" aria-hidden="true">{{ task.name[:1] }}</div><div class="task-identity"><h3 title="{{ task.name }}">{{ task.name }}</h3><p class="task-url" title="{{ task.url.split('?')[0] }}">{% if task.site_name %}<span class="task-site-name">{{ task.site_name }}</span> · {% endif %}{{ task.url.split('?')[0] }}</p></div><div class="task-badges">{% if task.attention %}<span class="badge badge-attention">待处理</span>{% endif %}<span class="badge {% if task.enabled %}badge-active{% else %}badge-muted{% endif %}">{{ '已启用' if task.enabled else '已暂停' }}</span></div></div>
       <div class="task-result">
         {% if task.last_run %}<span class="result-label status-{{ task.last_run.status }}"><span class="result-dot"></span>{{ status_labels.get(task.last_run.status, '待确认') }}</span><span class="task-result-time">{{ task.last_run.started_display }}</span><p title="{{ task.last_run.message }}">{{ task.last_run.message }}</p>
         {% else %}<span class="result-label status-idle"><span class="result-dot"></span>等待首次执行</span><p>{{ '可以立即执行一次，确认签到配置。' if task.engine == 'http' else '先验证签到，再开启每日计划。' }}</p>{% endif %}
@@ -47,7 +47,7 @@
           {% else %}<form action="{{ url_for('task_run', task_id=task.id) }}" method="post" data-busy="正在执行…"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="button button-small button-primary" {% if task.last_run and task.last_run.status in ['queued', 'running'] %}disabled{% endif %}>立即执行</button></form>{% endif %}
           {% if task.attention and task.attention_url == '#logs-title' %}<a href="{{ task.attention_url }}" class="button button-small button-plain">{{ task.attention_label }}</a>{% endif %}
         </div>
-        <details class="task-more"><summary aria-label="{{ task.name }}的更多操作">更多 <span aria-hidden="true">⌄</span></summary><div class="task-more-content">
+        <details class="task-more"><summary aria-label="{{ task.name }}的更多操作">更多 <span class="chevron" aria-hidden="true"></span></summary><div class="task-more-content">
           {% if task.attention %}<p class="task-more-hint">{{ task.attention_hint }}</p>{% endif %}
           {% if reconnect or needs_setup %}<form action="{{ url_for('task_run', task_id=task.id) }}" method="post" data-busy="正在执行…"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="button button-small button-plain">立即执行</button></form>{% endif %}
           {% if task.engine != 'http' %}<a href="{{ url_for('site_schedule' if task.verified else 'site_verify', task_id=task.id) }}" class="button button-small button-plain">{{ '每日计划' if task.verified else '验证签到' }}</a>{% endif %}

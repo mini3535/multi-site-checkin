@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% block title %}系统更新 · 签到助手{% endblock %}
 {% block content %}
-<div class="form-heading"><h1>系统更新<span class="heading-dot">.</span></h1><p class="muted">检查新版，一键更新。</p></div>
+<div class="form-heading"><h1>系统更新</h1><p class="muted">检查新版，一键更新。</p></div>
 <section class="update-panel" data-update-panel data-csrf="{{ csrf_token() }}" data-current="{{ build_revision }}">
   <div class="update-version"><span class="status-dot"></span><strong>当前版本 {{ build_revision }}</strong><span data-update-latest></span></div>
   <p class="update-message" data-update-message role="status" aria-live="polite">正在读取更新状态…</p>

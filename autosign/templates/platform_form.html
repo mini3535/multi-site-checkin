@@ -3,7 +3,7 @@
 {% block content %}
 <a class="back-link" href="{{ url_for('index') if editing else url_for('site_catalog') }}">← {{ '返回任务总览' if editing else '返回网站目录' }}</a>
 {% include '_setup_steps.html' %}
-<div class="form-heading site-form-heading"><p class="eyebrow">CONNECT ACCOUNT</p><h1>{{ site.name }}<span class="heading-dot">.</span></h1><p class="muted">接口和结果判断已预设。连接自己的账号后，下一步验证签到。</p></div>
+<div class="form-heading site-form-heading"><h1>{{ site.name }}</h1><p class="muted">接口和结果判断已预设。连接自己的账号后，下一步验证签到。</p></div>
 <div class="catalog-note"><span class="note-symbol" aria-hidden="true">i</span><p>{{ site.description }} 当前为参考协议接入，尚未使用你的真实账号验证。</p></div>
 {% if error %}<div class="flash flash-error" role="alert">{{ error }}</div>{% endif %}
 <form class="task-form site-task-form" method="post">

@@ -3,7 +3,7 @@
 {% block content %}
 <a class="back-link" href="{{ url_for('site_edit', task_id=task.id) }}">← 返回连接账号</a>
 {% include '_setup_steps.html' %}
-<div class="form-heading"><p class="eyebrow">VERIFY CHECK-IN</p><h1>验证签到<span class="heading-dot">.</span></h1><p class="muted">{{ task.name }} · {{ site.name }}。先确认这个账号可以签到，再开启每日计划。</p></div>
+<div class="form-heading"><h1>验证签到</h1><p class="muted">{{ task.name }} · {{ site.name }}。先确认这个账号可以签到，再开启每日计划。</p></div>
 {% set run = verification.run %}
 {% set pending = run and run.status in ['queued', 'running'] %}
 {% set reconnect = run and run.status in ['needs_login', 'needs_verification'] %}

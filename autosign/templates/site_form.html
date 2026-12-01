@@ -3,7 +3,7 @@
 {% block content %}
 <a class="back-link" href="{{ url_for('index') if editing else url_for('site_catalog') }}"><span aria-hidden="true">←</span> {{ '返回任务总览' if editing else '返回网站目录' }}</a>
 {% include '_setup_steps.html' %}
-<div class="form-heading site-form-heading"><p class="eyebrow">{{ 'EDIT WEBSITE' if editing else 'NEW WEBSITE' }}</p><h1>连接{{ site.name }}<span class="heading-dot">.</span></h1><p class="muted">一个任务对应一个账号。{{ '更新登录会话或执行计划。' if editing else '连接账号并确认签到规则，下一步验证签到。' }}</p></div>
+<div class="form-heading site-form-heading"><h1>连接{{ site.name }}</h1><p class="muted">一个任务对应一个账号。{{ '更新登录会话或执行计划。' if editing else '连接账号并确认签到规则，下一步验证签到。' }}</p></div>
 <div class="site-form-status"><span class="site-status"><span class="result-dot" aria-hidden="true"></span>{{ site.status }}</span><span>{{ '浏览器步骤' if engine == 'browser' else 'HTTP 站点适配' }}</span></div>
 {% if quick_notice %}<div class="catalog-note"><span class="note-symbol" aria-hidden="true">i</span><p>{{ quick_notice }}</p></div>{% endif %}
 {% if engine == 'browser' %}<div class="catalog-note"><span class="note-symbol" aria-hidden="true">i</span><p>{% if site.id == 'linuxdo' %}<strong>LINUX DO 尚未确认有独立签到按钮。</strong>页面检查不保证获得奖励或签到记录。{% else %}<strong>先用浏览器扩展连接账号并识别签到按钮。</strong>新建任务默认开启常见结果自动识别；未识别到按钮时补充按钮文字，结果不准确时填写完整提示。复杂操作可展开高级设置。{% endif %}保存后请验证真实签到结果。</p></div>{% else %}<div class="catalog-note"><span class="note-symbol" aria-hidden="true">i</span><p><strong>签到接口与结果判断已预设。</strong>保存登录 Cookie 后，下一步验证签到。</p></div>{% endif %}

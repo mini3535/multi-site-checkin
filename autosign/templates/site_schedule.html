@@ -3,7 +3,7 @@
 {% block content %}
 <a class="back-link" href="{{ url_for('site_verify', task_id=task.id) }}">← 返回签到验证</a>
 {% include '_setup_steps.html' %}
-<div class="form-heading"><p class="eyebrow">DAILY SCHEDULE</p><h1>每天自动执行<span class="heading-dot">.</span></h1><p class="muted">{{ task.name }} 已通过验证。选好时间，完成后就会每天按计划签到。</p></div>
+<div class="form-heading"><h1>每天自动执行</h1><p class="muted">{{ task.name }} 已通过验证。选好时间，完成后就会每天按计划签到。</p></div>
 {% if error %}<div class="flash flash-error" role="alert">{{ error }}</div>{% endif %}
 <form class="task-form" method="post">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

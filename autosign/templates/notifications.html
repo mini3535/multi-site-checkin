@@ -2,11 +2,12 @@
 {% block title %}通知 · 签到助手{% endblock %}
 {% block content %}
 <a class="back-link" href="{{ url_for('index') }}">← 任务总览</a>
-<section class="page-heading"><div><h1>通知<span class="heading-dot">.</span></h1><p class="muted">查看签到结果与异常，配置微信或其他推送渠道。</p></div>
+<section class="page-heading"><div><h1>通知</h1><p class="muted">查看签到结果与异常，配置微信或其他推送渠道。</p></div>
 {% if unread_notices and items %}<form method="post" action="{{ url_for('notifications_read') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="through" value="{{ items[0].id }}"><button class="button button-secondary">标记全部已读</button></form>{% endif %}</section>
 <section class="notification-settings" data-notifications-status-url="{{ url_for('notifications_status') }}" aria-labelledby="channels-title">
   <div class="section-heading"><h2 id="channels-title">推送渠道 <span class="count-pill">{{ channel_count }} 个已配置</span></h2></div>
   <p class="field-help notification-intro">点击渠道名称填写配置，保存后发送测试。密钥留空保留。</p>
+  <div class="channel-list">
     {% for channel in channels %}
     <div class="notification-channel" data-notification-channel="{{ channel.provider }}" data-test-status="{{ channel.test_status }}">
     <details class="form-details">
@@ -26,6 +27,7 @@
     </div>
     </div>
     {% endfor %}
+  </div>
   <details class="inline-help notification-help"><summary>微信接收与通知说明</summary><div class="details-content">
     <p>个人微信优先选择 PushPlus 或 Server酱。先在官网绑定接收端，再保存密钥并发送测试；无需填写网站登录密码。渠道可能有额度或收费限制，以各自官网为准。</p>
     <p class="notification-events">自动提醒：每日签到结果（含收益和额度）、额度变化、账号异常、新版本与系统更新结果。保存推送渠道后生效。</p>
