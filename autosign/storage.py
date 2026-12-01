@@ -245,11 +245,13 @@ class Store:
                     continue
                 zone = ZoneInfo(task["timezone"])
                 today = now.astimezone(zone).date()
-                successes = db.execute("SELECT started_at FROM runs WHERE task_id=? AND status IN ('success','already_done') ORDER BY id DESC LIMIT 1", (task["id"],)).fetchone()
-                done_today = bool(successes and datetime.fromisoformat(successes["started_at"]).astimezone(zone).date() == today)
+                completed = db.execute("SELECT started_at FROM runs WHERE task_id=? AND started_at IS NOT NULL AND status IN ('success','already_done','interrupted') ORDER BY id DESC LIMIT 1", (task["id"],)).fetchone()
+                # An interrupted request may already have checked in. Let the
+                # administrator confirm it before any same-day manual retry.
+                skip_today = bool(completed and datetime.fromisoformat(completed["started_at"]).astimezone(zone).date() == today)
                 # One catch-up request after downtime; never replay every missed day.
                 slot = str(today)
-                if not done_today:
+                if not skip_today:
                     db.execute("INSERT OR IGNORE INTO runs(task_id,task_name,kind,slot,status,queued_at,message,config_revision) VALUES (?,?,'scheduled',?,'queued',?,'等待执行。',?)", (task["id"], task["name"], slot, stamp(now), task["config_revision"]))
                 due = stamp(next_run(task["daily_time"], task["timezone"], now))
                 db.execute("UPDATE tasks SET next_run_at=? WHERE id=?", (due, task["id"]))
@@ -271,6 +273,11 @@ class Store:
             status = "failed"
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+            # A commit may have succeeded before the caller saw an error. Do
+            # not rewrite its outcome, notifications or refreshed credentials.
+            if current is None or current["status"] not in {"queued", "running"}:
+                return
             values = metrics(result.get('metrics'))
             db.execute('UPDATE runs SET status=?,finished_at=?,message=?,duration_ms=?,status_code=?,reward=?,balance_before=?,balance_after=? WHERE id=?',
                        (status, stamp(), result['message'], result['duration_ms'], result.get('status_code'),

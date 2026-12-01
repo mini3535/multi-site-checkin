@@ -128,7 +128,7 @@ class LoginAppTests(unittest.TestCase):
         page = self.client.get("/sites/xingchi/new").get_data(as_text=True)
         self.assertIn('name="email"', page)
         self.assertIn('name="website_password"', page)
-        for label in ("选择网站", "登录账号", "验证签到", "每天自动执行"):
+        for label in ("选择网站或网址", "连接账号", "验证并开启计划"):
             self.assertIn(label, page)
         for name in ("browser_token", "button_text", "steps", "success_text"):
             self.assertNotIn('name="' + name + '"', page)

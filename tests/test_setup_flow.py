@@ -1,4 +1,4 @@
-"""Four-step onboarding against fixtures; no live site requests or real accounts."""
+"""Three-step onboarding against fixtures; no live site requests or real accounts."""
 import io
 import json
 import sqlite3
@@ -57,11 +57,11 @@ class SetupFlowTests(unittest.TestCase):
         self.store.finish(run["id"], {"ok": status in ("success", "already_done"), "status": status,
                                       "message": "固定结果", "duration_ms": 1}, task_snapshot=snapshot or task)
 
-    def test_every_runnable_type_uses_same_four_steps(self):
+    def test_every_runnable_type_uses_same_three_steps(self):
         for site in ("enshan", "workbuddy", "nodeseek", "hostloc", "custom"):
             with self.subTest(site=site):
                 page = self.client.get(f"/sites/{site}/new").get_data(as_text=True)
-                for label in ("选择网站", "连接账号", "验证签到", "每天自动执行"):
+                for label in ("选择网站或网址", "连接账号", "验证并开启计划"):
                     self.assertIn(label, page)
                 self.assertNotIn('name="enabled"', page)
                 task_id = self.create(site)

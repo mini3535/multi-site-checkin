@@ -13,7 +13,7 @@
   <div><span>需要处理</span><strong class="{{ 'number-warning' if stats.attention else '' }}">{{ stats.attention }}</strong></div>
   <div><span>最近成功</span><strong class="number-success">{{ stats.success }}</strong></div>
 </section>
-<details class="inline-help dashboard-help"><summary>使用帮助与高级设置</summary><div class="details-content"><p>选择网站 → 连接账号 → 验证签到 → 每天自动执行。同一网站的多个账号分别创建任务；编辑、暂停和删除可在卡片的「更多」中操作。</p><p>最近成功与未成功按每个任务最近一次执行结果统计，不代表当天签到总数。最近未成功：{{ stats.failed }}。执行时间以任务设置的时区为准。</p><p><a href="{{ url_for('connection_help') }}">查看完整使用指引 →</a> · <a href="{{ url_for('task_new') }}">高级 HTTP 任务 ↗</a></p></div></details>
+<details class="inline-help dashboard-help"><summary>使用帮助与高级设置</summary><div class="details-content"><p>选择网站或网址 → 连接账号 → 验证并开启计划。同一网站的多个账号分别创建任务；编辑、暂停和删除可在卡片的「更多」中操作。</p><p>最近成功与未成功按每个任务最近一次执行结果统计，不代表当天签到总数。最近未成功：{{ stats.failed }}。执行时间以任务设置的时区为准。</p><p><a href="{{ url_for('connection_help') }}">查看完整使用指引 →</a> · <a href="{{ url_for('task_new') }}">高级 HTTP 任务 ↗</a></p></div></details>
 <section class="tasks-section" aria-labelledby="tasks-title">
   <div class="section-heading"><h2 id="tasks-title">我的任务 <span class="count-pill">{{ tasks|length }}</span></h2></div>
   {% if tasks %}
@@ -62,7 +62,7 @@
   </div>
   <p class="task-filter-empty" data-task-empty hidden>没有符合条件的任务，请清除搜索或切换筛选条件。</p>
   {% else %}
-  <div class="empty-state"><div class="empty-calendar" aria-hidden="true"><span></span><strong>✓</strong></div><h3>从第一个签到网站开始</h3><p>选择网站 → 连接账号 → 验证签到 → 每天自动执行</p><div class="setup-actions"><a class="button button-primary" href="{{ url_for('site_catalog') }}">添加第一个网站 <span aria-hidden="true">→</span></a><a class="text-button" href="{{ url_for('connection_help') }}">查看使用指引</a></div></div>
+  <div class="empty-state"><div class="empty-calendar" aria-hidden="true"><span></span><strong>✓</strong></div><h3>从第一个签到网站开始</h3><p>选择网站或网址 → 连接账号 → 验证并开启计划</p><div class="setup-actions"><a class="button button-primary" href="{{ url_for('site_catalog') }}">添加第一个网站 <span aria-hidden="true">→</span></a><a class="text-button" href="{{ url_for('connection_help') }}">查看使用指引</a></div></div>
   {% endif %}
 </section>
 <section class="logs-section" aria-labelledby="logs-title">

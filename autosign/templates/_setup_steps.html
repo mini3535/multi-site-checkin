@@ -1,9 +1,9 @@
 <nav class="setup-progress" aria-label="添加网站进度">
   <ol>
-    {% set account_label = '登录账号' if (site is defined and site.password_login|default(false)) or generic|default(false) or (form is defined and form.get('connection_method') == 'password') else '连接账号' %}
-    {% for label in ['选择网站', account_label, '验证签到', '每天自动执行'] %}
-    <li class="{{ 'step-current' if flow_step == loop.index else ('step-complete' if flow_step > loop.index else '') }}" {% if flow_step == loop.index %}aria-current="step"{% endif %}><span>{{ '✓' if flow_step > loop.index else loop.index }}</span><strong>{{ label }}</strong></li>
+    {% set setup_step = 3 if flow_step >= 3 else flow_step %}
+    {% for label in ['选择网站或网址', '连接账号', '验证并开启计划'] %}
+    <li class="{{ 'step-current' if setup_step == loop.index else ('step-complete' if setup_step > loop.index else '') }}" {% if setup_step == loop.index %}aria-current="step"{% endif %}><span>{{ '✓' if setup_step > loop.index else loop.index }}</span><strong>{{ label }}</strong></li>
     {% endfor %}
   </ol>
-  <p class="setup-progress-help">安装、连接或验证遇到问题？<a href="{{ url_for('connection_help') }}#{{ 'verify-schedule' if flow_step >= 3 else 'add-website' }}">查看使用指引 →</a></p>
+  <p class="setup-progress-help">安装、连接或验证遇到问题？<a href="{{ url_for('connection_help') }}#{{ 'verify-schedule' if setup_step == 3 else ('add-website' if setup_step == 2 else 'choose-website') }}">查看使用指引 →</a></p>
 </nav>

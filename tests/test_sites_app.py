@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import zipfile
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from unittest.mock import patch
 
 from cryptography.fernet import Fernet
@@ -45,6 +46,42 @@ def browser_spec(value=BROWSER_SECRET):
         "success_text": "签到已完成", "already_done_text": "今天已签到",
         "login_selector": "#login-form", "verification_selector": "#captcha",
     })
+
+
+class SetupPage(HTMLParser):
+    """Inspect rendered controls and their containers without starting a browser."""
+    VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input",
+                 "link", "meta", "param", "source", "track", "wbr"}
+
+    def __init__(self, html):
+        super().__init__()
+        self.elements = []
+        self.stack = []
+        self.feed(html)
+
+    def handle_starttag(self, tag, attrs):
+        element = {"tag": tag, "attrs": dict(attrs), "parents": tuple(self.stack), "text": ""}
+        self.elements.append(element)
+        if tag not in self.VOID_TAGS:
+            self.stack.append(element)
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index]["tag"] == tag:
+                del self.stack[index:]
+                break
+
+    def handle_data(self, data):
+        for element in self.stack:
+            element["text"] += data
+
+    def matching(self, tag, **attrs):
+        return [element for element in self.elements if element["tag"] == tag
+                and all(element["attrs"].get(key) == value for key, value in attrs.items())]
+
+    def within(self, parent, tag):
+        return [element for element in self.matching(tag)
+                if any(ancestor is parent for ancestor in element["parents"])]
 
 
 class SiteAppTests(unittest.TestCase):
@@ -107,6 +144,23 @@ class SiteAppTests(unittest.TestCase):
         for secret in secrets:
             self.assertNotIn(secret.encode(), response.data)
 
+    def assert_setup_progress(self, response, current_step):
+        self.assertEqual(response.status_code, 200)
+        page = SetupPage(response.get_data(as_text=True))
+        progress = page.matching("nav", **{"class": "setup-progress"})[0]
+        steps = page.within(progress, "li")
+        self.assertEqual([item["text"].strip() for item in page.within(progress, "strong")],
+                         ["选择网站或网址", "连接账号", "验证并开启计划"])
+        self.assertEqual(len(steps), 3)
+        for index, step in enumerate(steps, 1):
+            self.assertEqual(step["attrs"].get("aria-current") == "step", index == current_step)
+            classes = step["attrs"].get("class", "").split()
+            self.assertEqual("step-current" in classes, index == current_step)
+            self.assertEqual("step-complete" in classes, index < current_step)
+        anchor = {1: "choose-website", 2: "add-website", 3: "verify-schedule"}[current_step]
+        self.assertEqual([link["attrs"]["href"] for link in page.within(progress, "a")],
+                         [f"/connection-help#{anchor}"])
+
     def test_catalog_lists_requested_sites_and_custom_without_claiming_validation(self):
         response = self.client.get("/sites")
         self.assertEqual(response.status_code, 200)
@@ -127,8 +181,109 @@ class SiteAppTests(unittest.TestCase):
         self.assertIn("尚未确认有独立签到按钮", page)
         self.assertIn("浏览器流程 · 待配置与验证", page)
         self.assertIn("从当前网页自动识别并添加", page)
-        self.assertIn("浏览器流程 · 待配置与验证", page)
         self.assertEqual(self.client.get("/sites/unknown/new").status_code, 404)
+
+    def test_catalog_prioritizes_extension_and_platforms_and_keeps_advanced_forms_available(self):
+        page = SetupPage(self.client.get("/sites").get_data(as_text=True))
+        discovery = page.matching("section", id="site-discovery")[0]
+        self.assertEqual(discovery["attrs"]["data-create-url"], "/sites/auto-add")
+        self.assertEqual(discovery["attrs"]["data-status-template"],
+                         "/browser-session-pairings/PAIRING_ID")
+        self.assertEqual(discovery["attrs"]["data-csrf"], self.csrf())
+        self.assertTrue({"site-discovery-start", "site-discovery-copy"}.issubset(
+            {button["attrs"].get("id") for button in page.within(discovery, "button")}))
+        self.assertFalse(any(parent["tag"] == "details" for parent in discovery["parents"]))
+
+        platforms = page.matching("section", **{"aria-label": "平台专用入口"})[0]
+        other_sites = page.matching("section", **{"aria-label": "其他网站与官网入口"})[0]
+        platform_links = {link["attrs"]["href"] for link in page.within(platforms, "a")}
+        other_links = {link["attrs"]["href"] for link in page.within(other_sites, "a")}
+        self.assertIn("/sites/workbuddy/new", platform_links)
+        self.assertNotIn("/sites/workbuddy/new", other_links)
+        self.assertIn("/sites/nodeseek/new", other_links)
+        self.assertIn("/sites/custom/new", other_links)
+        for url in ("https://linux.do/latest", "https://www.doubao.com/"):
+            link = page.matching("a", href=url)[0]
+            self.assertEqual(link["attrs"].get("target"), "_blank")
+            self.assertIn("noopener", link["attrs"].get("rel", "").split())
+
+        form = page.matching("form", action="/sites/quick-add")[0]
+        advanced = [parent for parent in form["parents"] if parent["tag"] == "details"][-1]
+        self.assertNotIn("open", advanced["attrs"])
+        self.assertLess(page.elements.index(discovery), page.elements.index(platforms))
+        self.assertLess(page.elements.index(other_sites), page.elements.index(advanced))
+        self.assertEqual(form["attrs"]["method"], "post")
+        controls = {control["attrs"]["name"]: control for control in page.within(form, "input")}
+        self.assertEqual(controls["csrf_token"]["attrs"]["value"], self.csrf())
+        self.assertEqual(controls["website_url"]["attrs"]["id"], "website_url")
+        self.assertIn("required", controls["website_url"]["attrs"])
+        self.assertEqual(controls["website_name"]["attrs"]["id"], "website_name")
+        self.assertEqual([link["attrs"]["href"] for link in page.within(advanced, "a")],
+                         ["/tasks/new"])
+        self.assertEqual(self.store.list_tasks(), [])
+
+    def test_quick_add_error_reveals_advanced_form_for_correction(self):
+        response = self.client.post("/sites/quick-add", data={
+            "csrf_token": self.csrf(), "website_url": "http://example.com",
+            "website_name": "保留网站名称",
+        })
+        self.assertEqual(response.status_code, 400)
+        page = SetupPage(response.get_data(as_text=True))
+        form = page.matching("form", action="/sites/quick-add")[0]
+        advanced = [parent for parent in form["parents"] if parent["tag"] == "details"][-1]
+        self.assertIn("open", advanced["attrs"])
+        self.assertTrue(page.matching("div", role="alert"))
+        self.assertEqual(page.matching("input", id="website_name")[0]["attrs"]["value"],
+                         "保留网站名称")
+        self.assertEqual(self.store.list_tasks(), [])
+
+    def test_three_step_progress_keeps_verification_and_schedule_in_current_third_step(self):
+        dashboard = self.client.get("/").get_data(as_text=True)
+        self.assertIn("选择网站或网址 → 连接账号 → 验证并开启计划", dashboard)
+        self.assertNotIn("选择网站 → 连接账号 → 验证签到 → 每天自动执行", dashboard)
+        for path, step in (("/sites", 1), ("/sites/custom/new", 2),
+                           ("/sites/workbuddy/new", 2), ("/sites/xingchi/new", 2)):
+            with self.subTest(path=path):
+                self.assert_setup_progress(self.client.get(path), step)
+
+        task_id = self.create_browser()
+        self.assert_setup_progress(self.client.get(f"/tasks/{task_id}/verify"), 3)
+        blocked = self.client.get(f"/tasks/{task_id}/schedule")
+        self.assertEqual(blocked.status_code, 302)
+        self.assertTrue(blocked.headers["Location"].endswith(f"/tasks/{task_id}/verify"))
+        self.assertFalse(self.store.get_task(task_id)["enabled"])
+
+        self.assertTrue(self.store.enqueue_manual(task_id))
+        run, snapshot = self.store.claim_next()
+        self.store.finish(run["id"], {
+            "ok": True, "status": "success", "message": "固定测试结果",
+            "duration_ms": 1, "status_code": None,
+        }, task_snapshot=snapshot)
+        self.assert_setup_progress(self.client.get(f"/tasks/{task_id}/verify"), 3)
+        self.assert_setup_progress(self.client.get(f"/tasks/{task_id}/schedule"), 3)
+        self.assertFalse(self.store.get_task(task_id)["enabled"])
+
+    def test_help_uses_three_steps_and_preserves_connection_and_maintenance_anchors(self):
+        response = self.client.get("/connection-help")
+        self.assertEqual(response.status_code, 200)
+        page = SetupPage(response.get_data(as_text=True))
+        navigation = page.matching("nav", **{"aria-label": "使用指引目录"})[0]
+        step_ids = ["choose-website", "add-website", "verify-schedule"]
+        self.assertEqual([link["attrs"]["href"] for link in page.within(navigation, "a")],
+                         [f"#{anchor}" for anchor in step_ids])
+        sections = [page.matching("section", id=anchor)[0] for anchor in step_ids]
+        self.assertEqual([page.within(section, "h2")[0]["text"] for section in sections],
+                         ["选择网站或网址", "连接账号", "验证并开启计划"])
+        self.assertEqual([page.elements.index(section) for section in sections],
+                         sorted(page.elements.index(section) for section in sections))
+        for anchor in ("connection-setup", "install-extension", "updates", "uninstall"):
+            self.assertEqual(len(page.matching("section", id=anchor)), 1)
+        for link in page.matching("a"):
+            href = link["attrs"].get("href", "")
+            if href.startswith("#"):
+                self.assertTrue(any(element["attrs"].get("id") == href[1:]
+                                    for element in page.elements), href)
+        self.assertEqual(self.store.list_tasks(), [])
 
     def test_quick_add_prefills_an_unlisted_https_website_without_creating_a_task(self):
         response = self.client.post("/sites/quick-add", data={

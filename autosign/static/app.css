@@ -376,7 +376,7 @@ td.nowrap { color: var(--label-2); font-variant-numeric: tabular-nums; }
 /* Add-website progress */
 
 .setup-progress { margin-bottom: 28px; padding: 18px 20px 14px; border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); }
-.setup-progress ol { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; padding: 0; list-style: none; }
+.setup-progress ol { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; padding: 0; list-style: none; }
 .setup-progress li { position: relative; display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; color: var(--label-2); text-align: center; }
 .setup-progress li + li::before { content: ""; position: absolute; top: 13px; right: calc(50% + 22px); left: calc(-50% + 22px); height: 2px; border-radius: 1px; background: var(--separator); }
 .setup-progress li.step-complete + li::before { background: var(--green-fill); }

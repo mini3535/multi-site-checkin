@@ -37,9 +37,43 @@ jobs:
           sh -n setup.sh
           sh -n manage.sh
           sh -n uninstall.sh
+          sh -n tools/test_image.sh
           docker compose --profile tunnel config --quiet
       - name: Verify complete uninstall on isolated Docker fixtures
         run: python3 tests/smoke_uninstall.py
+
+  test-pr:
+    needs: validate
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      AUTOSIGN_IMAGE: autosign-pr-test:local
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build pull request image on native amd64
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          load: true
+          pull: true
+          push: false
+          tags: ${{ env.AUTOSIGN_IMAGE }}
+          build-args: AUTOSIGN_BUILD_REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=autosign-amd64
+      - name: Test actual image, Chromium sandbox and service health
+        run: sh tools/test_image.sh
+      - name: Show service logs on failure
+        if: failure()
+        run: docker compose logs --tail=100 app
+      - name: Stop test service
+        if: always()
+        run: docker compose down
 
   build:
     needs: validate
@@ -91,15 +125,7 @@ jobs:
       - name: Verify real web upgrade and failed-migration rollback
         run: python3 tools/smoke_update.py
       - name: Test actual image, Chromium sandbox and service health
-        run: |
-          sh setup.sh --loaded
-          sh manage.sh address > /tmp/autosign-address.txt
-          grep -Fx '网页链接：http://localhost:8080/login' /tmp/autosign-address.txt
-          docker compose run --rm --no-deps --pull never -T app \
-            python -m unittest discover -s tests -q
-          curl --fail --silent --show-error --max-time 15 http://127.0.0.1:8080/healthz
-          curl --fail --silent --show-error --max-time 15 http://127.0.0.1:8080/login -o /tmp/autosign-login.html
-          test -s /tmp/autosign-login.html
+        run: sh tools/test_image.sh
       - name: Verify uninstall preserves data and supports redeployment
         run: |
           sha256sum .env > /tmp/autosign-env.sha256
@@ -120,6 +146,7 @@ jobs:
             grep -q ok /tmp/app-health
           '
       - name: Publish tested architecture image
+        if: github.event_name != 'pull_request'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -133,6 +160,7 @@ jobs:
         run: docker compose down
 
   publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10

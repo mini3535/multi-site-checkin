@@ -1,8 +1,11 @@
+import sqlite3
 import tempfile
 import threading
+import time
 import unittest
+from concurrent.futures import Future
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet
@@ -112,6 +115,35 @@ class StoreSchedulingTests(unittest.TestCase):
         self.assertIsNone(self.store.claim_next())
         self.assertTrue(self.store.enqueue_manual(self.task_id))
 
+    def test_recovered_running_manual_run_is_not_scheduled_again_that_day(self):
+        self.store.enqueue_manual(self.task_id)
+        with patch("autosign.schedule.utcnow", return_value=self.now):
+            self.store.claim_next()
+        self.store.recover_runs()
+        self.store.enqueue_due(datetime(2026, 11, 19, 0, 30, tzinfo=UTC))
+        self.assertEqual(len(self.store.recent_runs()), 1)
+        self.assertEqual(self.store.recent_runs()[0]["status"], "interrupted")
+        self.assertEqual(self.store.get_task(self.task_id)["next_run_at"], "2026-11-20T00:30:00+00:00")
+        self.assertTrue(self.store.enqueue_manual(self.task_id))
+
+    def test_recovered_unstarted_manual_run_still_allows_daily_schedule(self):
+        self.store.enqueue_manual(self.task_id)
+        self.store.recover_runs()
+        self.store.enqueue_due(datetime(2026, 11, 19, 0, 30, tzinfo=UTC))
+        job = self.store.claim_next()
+        self.assertIsNotNone(job)
+        self.assertEqual(job[0]["kind"], "scheduled")
+
+    def test_recovered_run_does_not_block_next_day(self):
+        self.store.enqueue_manual(self.task_id)
+        with patch("autosign.schedule.utcnow", return_value=self.now):
+            self.store.claim_next()
+        self.store.recover_runs()
+        self.store.enqueue_due(datetime(2026, 11, 20, 0, 30, tzinfo=UTC))
+        job = self.store.claim_next()
+        self.assertIsNotNone(job)
+        self.assertEqual(job[0]["slot"], "2026-11-20")
+
     def test_paused_task_is_not_scheduled(self):
         self.store.toggle_task(self.task_id)
         self.store.enqueue_due(datetime(2026, 11, 25, 0, 30, tzinfo=UTC))
@@ -197,6 +229,149 @@ class StoreSchedulingTests(unittest.TestCase):
             worker.stop()
         self.assertEqual(seen, [(self.spec, True)])
         self.assertEqual(self.store.recent_runs()[0]["status"], "success")
+
+    def test_worker_retries_result_save_without_repeating_website_request(self):
+        self.store.enqueue_manual(self.task_id)
+        run, task = self.store.claim_next()
+        runner = Mock(return_value=self.success)
+        worker = Worker(self.store, runner=runner)
+        self.addCleanup(worker.pool.shutdown)
+        worker.last_tick = time.monotonic()
+        finish = self.store.finish
+        attempts = []
+
+        def flaky_finish(*args, **kwargs):
+            attempts.append(args[0])
+            if len(attempts) <= 2:
+                raise sqlite3.OperationalError("database locked: Cookie=private-value")
+            return finish(*args, **kwargs)
+
+        def retry_wait(_delay):
+            self.assertFalse(worker.healthy())
+            self.assertEqual(self.store.recent_runs()[0]["status"], "running")
+            self.assertFalse(self.store.enqueue_manual(self.task_id))
+            return False
+
+        with patch.object(self.store, "finish", side_effect=flaky_finish), \
+             patch.object(worker.stop_event, "wait", side_effect=retry_wait) as wait, \
+             patch.object(worker.thread, "is_alive", return_value=True), \
+             self.assertLogs("autosign.worker", level="WARNING") as logs:
+            worker.execute(run, task)
+            self.assertTrue(worker.healthy())
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [1, 2])
+        self.assertEqual(attempts, [run["id"]] * 3)
+        runner.assert_called_once_with(self.spec, allow_private=False)
+        self.assertEqual(self.store.recent_runs()[0]["status"], "success")
+        self.assertTrue(self.store.enqueue_manual(self.task_id))
+        self.assertNotIn("private-value", "\n".join(logs.output))
+
+    def test_result_save_retry_after_commit_does_not_repeat_side_effects(self):
+        self.store.enqueue_manual(self.task_id)
+        run, task = self.store.claim_next()
+        runner = Mock(return_value=self.success)
+        worker = Worker(self.store, runner=runner)
+        self.addCleanup(worker.pool.shutdown)
+        finish = self.store.finish
+        saved = []
+
+        def lost_acknowledgement(*args, **kwargs):
+            finish(*args, **kwargs)
+            if not saved:
+                saved.append(self.store.recent_runs()[0])
+                raise sqlite3.OperationalError("commit acknowledgement lost")
+
+        with patch.object(self.store, "finish", side_effect=lost_acknowledgement), \
+             patch.object(worker.stop_event, "wait", return_value=False), \
+             patch.object(self.store.activity, "record", wraps=self.store.activity.record) as record, \
+             self.assertLogs("autosign.worker", level="WARNING"):
+            worker.execute(run, task)
+        runner.assert_called_once()
+        record.assert_called_once()
+        self.assertEqual(self.store.recent_runs()[0], saved[0])
+
+    def test_result_save_retry_stops_on_shutdown_and_restart_marks_unknown(self):
+        self.store.enqueue_manual(self.task_id)
+        run, task = self.store.claim_next()
+        runner = Mock(return_value=self.success)
+        worker = Worker(self.store, runner=runner)
+        self.addCleanup(worker.pool.shutdown)
+        worker.stop_event.set()
+        worker.last_tick = time.monotonic()
+        with patch.object(self.store, "finish", side_effect=sqlite3.OperationalError("private-value")) as finish, \
+             patch.object(worker.thread, "is_alive", return_value=True), \
+             self.assertLogs("autosign.worker", level="ERROR") as logs:
+            worker.execute(run, task)
+            self.assertFalse(worker.healthy())
+        runner.assert_called_once()
+        finish.assert_called_once()
+        self.assertEqual(self.store.recent_runs()[0]["status"], "running")
+        self.store.recover_runs()
+        self.assertEqual(self.store.recent_runs()[0]["status"], "interrupted")
+        self.assertIsNone(self.store.claim_next())
+        self.assertNotIn("private-value", "\n".join(logs.output))
+
+    def test_finished_run_cannot_be_overwritten_or_pause_task_on_retry(self):
+        self.store.enqueue_manual(self.task_id)
+        run, task = self.store.claim_next()
+        self.store.finish(run["id"], self.success, task)
+        saved = self.store.recent_runs()[0]
+        self.store.finish(run["id"], dict(self.success, ok=False, status="needs_login"), task)
+        self.assertEqual(self.store.recent_runs()[0], saved)
+        self.assertTrue(self.store.get_task(self.task_id)["enabled"])
+
+    def test_unexpected_executor_future_failure_is_observed_without_secret_details(self):
+        worker = Worker(self.store)
+        self.addCleanup(worker.pool.shutdown)
+        worker.last_tick = time.monotonic()
+        failed = Future()
+        failed.set_exception(RuntimeError("Cookie: private-value"))
+        with patch.object(worker.thread, "is_alive", return_value=True), \
+             self.assertLogs("autosign.worker", level="ERROR") as logs:
+            self.assertTrue(worker.healthy())
+            worker.observe_execution(42, failed)
+            self.assertFalse(worker.healthy())
+        self.assertIn("42", "\n".join(logs.output))
+        self.assertNotIn("private-value", "\n".join(logs.output))
+
+    def test_scheduler_observes_executor_failure_and_pauses_new_work(self):
+        self.store.toggle_task(self.task_id)
+        worker = Worker(self.store)
+        observed = threading.Event()
+        observe = worker.observe_execution
+
+        def record_failure(run_id, future):
+            observe(run_id, future)
+            observed.set()
+
+        with patch.object(worker, "execute", side_effect=RuntimeError("private-value")), \
+             patch.object(worker, "observe_execution", side_effect=record_failure), \
+             self.assertLogs("autosign.worker", level="ERROR") as logs:
+            worker.start()
+            try:
+                self.assertTrue(self.store.enqueue_manual(self.task_id))
+                self.assertTrue(observed.wait(3))
+                self.assertFalse(worker.healthy())
+                self.assertEqual(self.store.recent_runs()[0]["status"], "running")
+            finally:
+                worker.stop()
+        self.assertNotIn("private-value", "\n".join(logs.output))
+
+    def test_scheduler_reports_submit_failure_after_claiming_run(self):
+        self.store.toggle_task(self.task_id)
+        worker = Worker(self.store)
+        with patch.object(worker.pool, "submit", side_effect=RuntimeError("private-value")), \
+             self.assertLogs("autosign.worker", level="ERROR") as logs:
+            worker.start()
+            try:
+                self.assertTrue(self.store.enqueue_manual(self.task_id))
+                self.assertTrue(worker.execution_failed.wait(3))
+                self.assertFalse(worker.healthy())
+                run = self.store.recent_runs()[0]
+                self.assertEqual(run["status"], "running")
+            finally:
+                worker.stop()
+        self.assertIn("run " + str(run["id"]), "\n".join(logs.output))
+        self.assertNotIn("private-value", "\n".join(logs.output))
 
     def test_worker_hides_runner_exception_details(self):
         self.store.enqueue_manual(self.task_id)
