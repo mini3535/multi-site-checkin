@@ -4,15 +4,13 @@
 <a class="back-link" href="{{ url_for('index') }}">← 任务总览</a>
 <section class="page-heading"><div><h1>通知<span class="heading-dot">.</span></h1><p class="muted">查看签到结果与异常，配置微信或其他推送渠道。</p></div>
 {% if unread_notices and items %}<form method="post" action="{{ url_for('notifications_read') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="through" value="{{ items[0].id }}"><button class="button button-secondary">标记全部已读</button></form>{% endif %}</section>
-<p class="notification-events field-help">自动提醒：每日签到结果（含收益和额度）、额度变化、账号异常、新版本与系统更新结果。保存推送渠道后生效。</p>
-<details class="form-details notification-settings" data-notifications-status-url="{{ url_for('notifications_status') }}" open>
-  <summary>微信与外部推送 · {{ (channel_count|string ~ ' 个已配置') if channel_count else '未配置' }}</summary>
-  <div class="details-content">
-    <p class="field-help">个人微信优先选择 PushPlus 或 Server酱。先在官网绑定接收端，再保存密钥并发送测试；无需填写网站登录密码。渠道可能有额度或收费限制，以各自官网为准。</p>
+<section class="notification-settings" data-notifications-status-url="{{ url_for('notifications_status') }}" aria-labelledby="channels-title">
+  <div class="section-heading"><h2 id="channels-title">推送渠道 <span class="count-pill">{{ channel_count }} 个已配置</span></h2></div>
+  <p class="field-help notification-intro">点击渠道名称填写配置，保存后发送测试。密钥留空保留。</p>
     {% for channel in channels %}
     <div class="notification-channel" data-notification-channel="{{ channel.provider }}" data-test-status="{{ channel.test_status }}">
     <details class="form-details">
-      <summary>{{ channel.name }} <span class="badge badge-{{ channel.test_tone }}" data-notification-test-badge>{{ channel.test_label }}</span></summary>
+      <summary>{{ channel.name }} <span class="badge badge-{{ channel.test_tone }}" data-notification-test-badge>{{ channel.test_label }}</span><span class="notification-config-label">配置</span></summary>
       <div class="details-content">
         <p class="field-help">{{ channel.help }} {% if channel.url %}<a href="{{ channel.url }}" target="_blank" rel="noopener noreferrer">打开官网 ↗</a>{% endif %}</p>
         <form method="post" action="{{ url_for('notifications_channel', provider=channel.provider) }}">
@@ -28,9 +26,12 @@
     </div>
     </div>
     {% endfor %}
-    <p class="field-help">保存的密钥加密存储，留空保留，修改账号或签到规则无需重填。推送仅包含任务名称与结果，不含登录凭据或截图；失败不会重复发送，避免重复通知。</p>
-  </div>
-</details>
+  <details class="inline-help notification-help"><summary>微信接收与通知说明</summary><div class="details-content">
+    <p>个人微信优先选择 PushPlus 或 Server酱。先在官网绑定接收端，再保存密钥并发送测试；无需填写网站登录密码。渠道可能有额度或收费限制，以各自官网为准。</p>
+    <p class="notification-events">自动提醒：每日签到结果（含收益和额度）、额度变化、账号异常、新版本与系统更新结果。保存推送渠道后生效。</p>
+    <p>保存的密钥加密存储，留空保留，修改账号或签到规则无需重填。推送仅包含任务名称与结果，不含登录凭据或截图；失败不会重复发送，避免重复通知。服务商接受推送后，请到实际接收端确认收到。</p>
+  </div></details>
+</section>
 {% set delivery_labels = {'pending':'待推送','sending':'提交中','sent':'已提交推送','failed':'推送未确认','off':'已取消'} %}
 {% if items %}<div class="section-heading"><h2>最近通知</h2><a href="{{ url_for('notifications') }}" class="text-button">刷新结果</a></div><ul class="notice-list">{% for item in items %}<li {% if item.kind == 'test' %}data-notification-test-notice="{{ item.id }}"{% endif %}><div><strong>{{ {'balance':'额度变化','success':'每日签到结果','test':'测试通知','update':'系统更新结果','update_available':'发现新版本'}.get(item.kind, '签到异常') }} · {{ item.task_name }}</strong>{% if not item.seen %} <span class="badge badge-attention">未读</span>{% endif %}<p>{{ item.message }}</p>{% if item.deliveries %}<p class="field-help">{% for delivery in item.deliveries %}{{ delivery.name }}：<span data-notification-delivery>{{ delivery_labels.get(delivery.status, '未知') }}</span>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}</div><small>{{ item.time }}{% if item.delivery != 'off' %} · <span data-notification-delivery>{{ delivery_labels.get(item.delivery, '未知') }}</span>{% endif %}</small></li>{% endfor %}</ul>{% else %}<div class="logs-empty"><p>还没有通知<span>相同异常连续出现时只提醒一次。</span></p></div>{% endif %}
 {% endblock %}

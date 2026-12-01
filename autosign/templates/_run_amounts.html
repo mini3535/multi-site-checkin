@@ -1,6 +1,6 @@
 {% set observation = balance_observation|default(none) %}
 {% set refresh_url = balance_refresh|default(none) %}
-{% if observation or refresh_url or (run and (run.status in ['success', 'already_done'] or run.reward is not none or run.balance_after is not none or run.balance_before is not none)) %}
+{% if observation or refresh_url or show_amounts|default(false) or (run and (run.status in ['success', 'already_done'] or run.reward is not none or run.balance_after is not none or run.balance_before is not none)) %}
 <div class="run-amounts">
   {% if run and run.reward is not none %}<span>本次收益 <strong>+{{ run.reward }}</strong></span>
   {% elif run and run.status == 'already_done' %}<span title="本次没有重复领取；旧执行记录未保存的收益不会补算。">本次收益 <span class="muted">未重复领取</span></span>

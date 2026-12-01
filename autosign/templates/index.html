@@ -3,19 +3,19 @@
 {% block body_class %}dashboard-page{% endblock %}
 {% block content %}
 {% set status_labels = {'queued': '等待执行', 'running': '执行中', 'success': '已成功', 'already_done': '今日已签到', 'needs_login': '需要重新登录', 'needs_verification': '需要人工验证', 'unsupported': '需要调整配置', 'failed': '未成功', 'interrupted': '已中断'} %}
-{% set enabled_percent = ((stats.enabled / stats.total * 100)|round|int) if stats.total else 0 %}
 <section class="page-heading">
-  <div><p class="eyebrow">DAILY CHECK-IN / CONTROL CENTER</p><h1>任务总览<span class="heading-dot">.</span></h1><p class="muted">查看运行状态、处理异常，管理每日签到计划。</p></div>
-  <div class="heading-actions"><a href="{{ url_for('site_catalog') }}" class="button button-primary"><span class="plus" aria-hidden="true">＋</span> 添加签到网站</a><a href="{{ url_for('task_new') }}" class="advanced-link">高级 HTTP 任务 <span aria-hidden="true">↗</span></a></div>
+  <div><h1>任务总览<span class="heading-dot">.</span></h1><p class="muted">账号状态、签到收益和每日计划，一眼查看。</p></div>
+  <div class="heading-actions"><a href="{{ url_for('site_catalog') }}" class="button button-primary"><span class="plus" aria-hidden="true">＋</span> 添加签到网站</a></div>
 </section>
-<section class="overview-panel" aria-labelledby="overview-title">
-  <div class="overview-top"><div><p class="overview-kicker">AUTOMATION COVERAGE</p><h2 id="overview-title">自动签到计划</h2><p>已启用的任务会按各自设定的时间执行</p></div><div class="overview-ratio"><strong>{{ stats.enabled }}</strong><span>/ {{ stats.total }}</span><small>已启用任务</small></div></div>
-  <progress class="overview-progress" max="100" value="{{ enabled_percent }}" aria-label="已启用任务占比">{{ enabled_percent }}%</progress>
-  <div class="overview-meta"><span><i class="signal signal-live" aria-hidden="true"></i>计划覆盖 <strong>{{ enabled_percent }}%</strong></span><span>全部任务 <strong>{{ stats.total }}</strong></span><span>需要处理 <strong>{{ stats.attention }}</strong></span><span>最近成功 <strong>{{ stats.success }}</strong> · 未成功 <strong>{{ stats.failed }}</strong></span></div>
+<section class="dashboard-summary" aria-label="签到任务概况">
+  <div><span>全部任务</span><strong>{{ stats.total }}</strong></div>
+  <div><span>每日自动执行</span><strong>{{ stats.enabled }}</strong></div>
+  <div><span>需要处理</span><strong class="{{ 'number-warning' if stats.attention else '' }}">{{ stats.attention }}</strong></div>
+  <div><span>最近成功</span><strong class="number-success">{{ stats.success }}</strong></div>
 </section>
-<p class="stats-note">最近成功与未成功按每个任务最近一次执行结果统计；它们不代表当天签到总数。</p>
+<details class="inline-help dashboard-help"><summary>使用帮助与高级设置</summary><div class="details-content"><p>选择网站 → 连接账号 → 验证签到 → 每天自动执行。同一网站的多个账号分别创建任务；编辑、暂停和删除可在卡片的「更多」中操作。</p><p>最近成功与未成功按每个任务最近一次执行结果统计，不代表当天签到总数。最近未成功：{{ stats.failed }}。执行时间以任务设置的时区为准。</p><p><a href="{{ url_for('connection_help') }}">查看完整使用指引 →</a> · <a href="{{ url_for('task_new') }}">高级 HTTP 任务 ↗</a></p></div></details>
 <section class="tasks-section" aria-labelledby="tasks-title">
-  <div class="section-heading"><h2 id="tasks-title">我的任务 <span class="count-pill">{{ tasks|length }}</span></h2><span class="muted small">执行时间以任务设置的时区为准</span></div>
+  <div class="section-heading"><h2 id="tasks-title">我的任务 <span class="count-pill">{{ tasks|length }}</span></h2></div>
   {% if tasks %}
   <div class="task-toolbar" data-task-toolbar data-dashboard-status-url="{{ url_for('dashboard_status') }}" hidden>
     <div class="task-filters" role="group" aria-label="筛选签到任务">
@@ -31,31 +31,38 @@
     {% for task in tasks %}
     <article class="task-card {% if not task.enabled %}task-paused{% endif %}" data-task-card data-task-id="{{ task.id }}" data-task-run-id="{{ task.last_run.id if task.last_run else '' }}" data-task-run-status="{{ task.last_run.status if task.last_run else 'idle' }}" data-task-attention="{{ 'true' if task.attention else 'false' }}" data-task-enabled="{{ 'true' if task.enabled else 'false' }}" data-task-search="{{ (task.name ~ ' ' ~ task.site_name ~ ' ' ~ task.url ~ ' ' ~ (task.last_run.message if task.last_run else ''))|lower }}">
       <div class="task-card-heading"><div class="task-icon" aria-hidden="true">{{ task.name[:1] }}</div><div class="task-identity"><h3 title="{{ task.name }}">{{ task.name }}</h3><p class="task-url" title="{{ task.url.split('?')[0] }}">{% if task.site_name %}<span class="task-site-name">{{ task.site_name }}</span> · {% endif %}{{ task.url.split('?')[0] }}</p></div>{% if task.attention %}<span class="badge badge-attention">待处理</span>{% endif %}<span class="badge {% if task.enabled %}badge-active{% else %}badge-muted{% endif %}">{{ '已启用' if task.enabled else '已暂停' }}</span></div>
-      <div class="task-schedule"><span>每天 <strong>{{ task.daily_time }}</strong><span class="timezone">{{ task.timezone }}</span></span><span class="method-tag">{{ task.method }}</span></div>
       <div class="task-result">
         {% if task.last_run %}<span class="result-label status-{{ task.last_run.status }}"><span class="result-dot"></span>{{ status_labels.get(task.last_run.status, '待确认') }}</span><span class="task-result-time">{{ task.last_run.started_display }}</span><p title="{{ task.last_run.message }}">{{ task.last_run.message }}</p>
-        {% else %}<span class="result-label status-idle"><span class="result-dot"></span>等待首次执行</span><p>可以立即执行一次，确认签到配置。</p>{% endif %}
-        {% with run=task.last_run, balance_observation=task.balance_reading, balance_refresh=task.balance_url %}{% include '_run_amounts.html' %}{% endwith %}
-        {% if task.attention %}<div class="task-guidance"><p title="{{ task.attention_hint }}">{{ task.attention_hint }}</p><a href="{{ task.attention_url }}">{{ task.attention_label }} <span aria-hidden="true">→</span></a></div>{% endif %}
+        {% else %}<span class="result-label status-idle"><span class="result-dot"></span>等待首次执行</span><p>{{ '可以立即执行一次，确认签到配置。' if task.engine == 'http' else '先验证签到，再开启每日计划。' }}</p>{% endif %}
+        {% with run=task.last_run, balance_observation=task.balance_reading, balance_refresh=none, show_amounts=task.balance_url %}{% include '_run_amounts.html' %}{% endwith %}
       </div>
+      <div class="task-schedule task-schedule-compact"><span>每天 <strong>{{ task.daily_time }}</strong><span class="timezone">{{ task.timezone }}</span></span></div>
       <div class="next-run"><span>下次执行</span><span>{{ task.next_run_display if task.enabled else '任务已暂停' }}</span></div>
       <div class="task-actions">
+        {% set needs_setup = task.engine != 'http' and not task.verified and task.attention %}
+        {% set reconnect = task.last_run and task.last_run.status in ['needs_login', 'needs_verification'] %}
         <div class="task-actions-primary">
-          <form action="{{ url_for('task_run', task_id=task.id) }}" method="post" data-busy="正在执行…"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="button button-small button-primary" {% if task.last_run and task.last_run.status in ['queued', 'running'] %}disabled{% endif %}>立即执行</button></form>
-          {% if task.engine != 'http' %}<a href="{{ url_for('site_schedule' if task.verified else 'site_verify', task_id=task.id) }}" class="button button-small button-soft">{{ '每日计划' if task.verified else '继续设置' }}</a>{% endif %}
-          <a href="{{ url_for(task.edit_endpoint|default('task_edit'), task_id=task.id) }}" class="button button-small button-plain">编辑</a>
+          {% if reconnect %}<a href="{{ task.attention_url }}" class="button button-small button-primary" title="{{ task.attention_hint }}">重新连接账号 →</a>
+          {% elif needs_setup %}<a href="{{ url_for('site_verify', task_id=task.id) }}" class="button button-small button-primary" title="{{ task.attention_hint }}">继续设置 →</a>
+          {% else %}<form action="{{ url_for('task_run', task_id=task.id) }}" method="post" data-busy="正在执行…"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="button button-small button-primary" {% if task.last_run and task.last_run.status in ['queued', 'running'] %}disabled{% endif %}>立即执行</button></form>{% endif %}
+          {% if task.attention and task.attention_url == '#logs-title' %}<a href="{{ task.attention_url }}" class="button button-small button-plain">{{ task.attention_label }}</a>{% endif %}
         </div>
-        <div class="task-actions-secondary">
+        <details class="task-more"><summary aria-label="{{ task.name }}的更多操作">更多 <span aria-hidden="true">⌄</span></summary><div class="task-more-content">
+          {% if task.attention %}<p class="task-more-hint">{{ task.attention_hint }}</p>{% endif %}
+          {% if reconnect or needs_setup %}<form action="{{ url_for('task_run', task_id=task.id) }}" method="post" data-busy="正在执行…"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="button button-small button-plain">立即执行</button></form>{% endif %}
+          {% if task.engine != 'http' %}<a href="{{ url_for('site_schedule' if task.verified else 'site_verify', task_id=task.id) }}" class="button button-small button-plain">{{ '每日计划' if task.verified else '验证签到' }}</a>{% endif %}
+          {% if task.balance_url %}<form action="{{ task.balance_url }}" method="post" data-busy="读取中…"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="button button-small button-plain" title="只查询当前账号，不签到、不续期、不改变每日计划。">读取余额</button></form>{% endif %}
+          <a href="{{ url_for(task.edit_endpoint|default('task_edit'), task_id=task.id) }}" class="button button-small button-plain">编辑</a>
           <form action="{{ url_for('task_toggle', task_id=task.id) }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="button button-small button-plain">{{ '暂停' if task.enabled else '启用' }}</button></form>
           <form class="delete-form" action="{{ url_for('task_delete', task_id=task.id) }}" method="post" data-confirm="删除这个签到任务？历史记录会保留，正在发送的请求可能继续完成。"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="button button-small button-danger">删除</button></form>
-        </div>
+        </div></details>
       </div>
     </article>
     {% endfor %}
   </div>
   <p class="task-filter-empty" data-task-empty hidden>没有符合条件的任务，请清除搜索或切换筛选条件。</p>
   {% else %}
-  <div class="empty-state"><div class="empty-calendar" aria-hidden="true"><span></span><strong>✓</strong></div><h3>从第一个签到网站开始</h3><p>首次使用：确认连接入口、安装扩展，然后登录目标网站。<br>扩展识别并添加 → 验证签到 → 开启每日计划。<br>平台接口可直接选择专用表单，同一网站的不同账号分别添加。</p><div class="setup-actions"><a class="button button-primary" href="{{ url_for('site_catalog') }}">添加第一个网站 <span aria-hidden="true">→</span></a><a class="button button-secondary" href="{{ url_for('connection_help') }}">查看使用指引</a></div><a class="empty-advanced-link" href="{{ url_for('task_new') }}">我想配置高级 HTTP 请求</a></div>
+  <div class="empty-state"><div class="empty-calendar" aria-hidden="true"><span></span><strong>✓</strong></div><h3>从第一个签到网站开始</h3><p>选择网站 → 连接账号 → 验证签到 → 每天自动执行</p><div class="setup-actions"><a class="button button-primary" href="{{ url_for('site_catalog') }}">添加第一个网站 <span aria-hidden="true">→</span></a><a class="text-button" href="{{ url_for('connection_help') }}">查看使用指引</a></div></div>
   {% endif %}
 </section>
 <section class="logs-section" aria-labelledby="logs-title">

@@ -10,6 +10,23 @@ document.querySelectorAll('form[data-busy]').forEach((form) => {
   });
 });
 
+const taskMenus = [...document.querySelectorAll('.task-more')];
+if (taskMenus.length) {
+  document.addEventListener('click', (event) => {
+    taskMenus.forEach((menu) => {
+      if (!menu.contains(event.target)) menu.open = false;
+    });
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    taskMenus.filter((menu) => menu.open).forEach((menu) => {
+      const restoreFocus = menu.contains(document.activeElement);
+      menu.open = false;
+      if (restoreFocus) menu.querySelector('summary').focus();
+    });
+  });
+}
+
 const notificationSettings = document.querySelector('[data-notifications-status-url]');
 if (notificationSettings) {
   const channels = [...notificationSettings.querySelectorAll('[data-notification-channel]')];
