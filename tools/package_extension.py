@@ -6,7 +6,7 @@ from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("manifest.json", "popup.html", "popup.css", "popup.js", "PRIVACY.md", "README.md")
+FILES = ("manifest.json", "popup.html", "popup.css", "connector.js", "popup.js", "PRIVACY.md", "README.md")
 
 
 def build_bundle(source: Path) -> bytes:

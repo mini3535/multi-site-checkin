@@ -5,18 +5,29 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>连接签到助手</title>
     <link rel="stylesheet" href="popup.css">
+    <script src="connector.js" defer></script>
     <script src="popup.js" defer></script>
   </head>
   <body>
     <main>
-      <p class="eyebrow">BROWSER SESSION <span>v1.3.1</span></p>
+      <p class="eyebrow">BROWSER SESSION <span>v1.4.0</span></p>
       <h1>连接网站账号</h1>
       <p class="host" id="host">正在读取当前页面…</p>
-      <label for="pairing-link">粘贴签到助手页面生成的一次性链接</label>
+      <section class="binding">
+        <p id="bound-assistant" class="notice">首次请在自己的助手页面打开扩展，绑定助手地址。</p>
+        <button id="bind-assistant" type="button" class="secondary" hidden>绑定当前助手</button>
+        <button id="forget-assistant" type="button" class="text-button" hidden>解除绑定</button>
+        <button id="refresh-requests" type="button" class="secondary" hidden>读取助手连接请求</button>
+      </section>
+      <div id="request-choices" hidden><label for="request-choice">选择要连接的任务</label><select id="request-choice"></select></div>
+      <p class="destination" id="request-summary" hidden></p>
+      <details id="manual-pairing"><summary>备用：粘贴一次性连接链接</summary>
+      <label for="pairing-link">签到助手页面生成的链接</label>
       <textarea id="pairing-link" rows="3" spellcheck="false" autocomplete="off" placeholder="https://你的签到助手/#signin-pairing=…"></textarea>
+      </details>
       <p class="destination" id="destination" hidden></p>
       <button id="connect" type="button" disabled>识别网页并连接账号</button>
-      <p class="status" id="status" role="status" aria-live="polite">先切到已登录的网站标签页，再粘贴助手链接。点击后才会读取本页并发送登录状态。</p>
+      <p class="status" id="status" role="status" aria-live="polite">在助手页面发起连接，再切到已登录的网站打开扩展。点击连接后才会读取并发送登录状态。</p>
       <details>
         <summary>改用本机文件导出</summary>
         <p class="notice">导出文件等同登录凭据，只上传到你自己的签到助手，导入后删除本地文件。</p>

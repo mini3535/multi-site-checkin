@@ -29,4 +29,11 @@ button:focus-visible { outline: 3px solid #83cbb3; outline-offset: 2px; }
 .destination { margin: 9px 0 -4px; padding: 8px 9px; border-left: 3px solid #d08b37; background: #fbf4e9; color: #704f25; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
 details { margin-top: 16px; border-top: 1px solid #d9e0dc; padding-top: 12px; }
 summary { color: #647671; cursor: pointer; font-size: 12px; }
+select { width: 100%; padding: 8px; background: white; border: 1px solid #cbd8d4; border-radius: 5px; }
+.binding { margin-bottom: 14px; }
+.binding .notice { border: 0; padding: 0; color: #52616a; overflow-wrap: anywhere; }
+.text-button { min-height: 28px; margin-top: 5px; background: transparent; color: #647671; font-size: 12px; }
+#manual-pairing label { margin-top: 12px; }
+#request-summary { white-space: pre-line; }
+[hidden] { display: none !important; }
 details .notice { border: 0; padding: 0; color: #7b4b2c; }

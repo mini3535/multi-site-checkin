@@ -21,6 +21,7 @@ from .account_login import LoginError, LoginManager, credentials, website_creden
 from .session_pairing import SessionPairingManager
 from .xingchi import task_spec as xingchi_spec
 from .checkin_api import uses_api
+from .connection_identity import bound_account, repair_candidate
 from . import update_client
 
 
@@ -561,7 +562,12 @@ def create_app(overrides=None):
         try:
             allowed_hosts = [host.strip() for host in request.form.get("allowed_hosts", "").splitlines()
                              if host.strip()]
+            task_id = request.form.get('task_id', '')
+            task = required_task(int(task_id)) if task_id else None
             pairing = session_pairings.create(login_owner(), request.form.get("start_url", ""), allowed_hosts)
+            pairing.update(mode='form', start_url=request.form.get('start_url', ''))
+            if task_id:
+                pairing.update(task_id=task['id'], task_name=task['name'], expected_account=bound_account(store.spec(task)))
             return pairing
         except ValueError as exc:
             return {"error": str(exc)}, 400
@@ -570,6 +576,7 @@ def create_app(overrides=None):
     def site_auto_add_start():
         try:
             pairing = session_pairings.create_discovery(login_owner())
+            pairing['mode'] = 'discovery'
             return pairing
         except ValueError as exc:
             return {"error": str(exc)}, 400
@@ -577,9 +584,26 @@ def create_app(overrides=None):
     @app.get("/browser-session-pairings/<pairing_id>")
     def browser_session_pairing_status(pairing_id):
         result = session_pairings.status(pairing_id, login_owner())
-        if result.get("task_id"):
+        if result.get("task_id") and not result.get('review_required'):
             result["verify_url"] = url_for("site_verify", task_id=result["task_id"])
         return result
+
+    @app.post('/tasks/<int:task_id>/repair-connection')
+    def repair_connection_start(task_id):
+        task, site = website_task(task_id)
+        spec = store.spec(task)
+        if spec.get('engine') != 'browser':
+            abort(404)
+        active = store.verification(task_id)['run']
+        if active and active['status'] in ('queued', 'running'):
+            return {'error': '此任务正在执行，请等待结束后修复。'}, 409
+        try:
+            pairing = session_pairings.create_repair(login_owner(), task, spec)
+        except ValueError as exc:
+            return {'error': str(exc)}, 400
+        pairing.update(mode='repair', start_url=site['start_url'], task_id=task_id, task_name=task['name'],
+                       expected_account=bound_account(spec))
+        return pairing
 
     @app.post("/api/browser-session-pairings/complete")
     def browser_session_pairing_complete():
@@ -591,6 +615,47 @@ def create_app(overrides=None):
                                                payload.get("storage_state"), payload.get("hints"),
                                                payload.get("page_title"))
             pairing_id = payload["code"].split(".", 1)[0]
+            repair = session_pairings.claim_repair(pairing_id, payload['code'])
+            if repair:
+                try:
+                    snapshot = store.get_task(repair['task_id'])
+                    if not snapshot or snapshot['config_revision'] != repair['revision']:
+                        raise ValueError('任务已更改或删除，请重新发起修复。')
+                    original = store.spec(snapshot)
+                    if not bound_account(original):
+                        outcome = {'task_id': snapshot['id'], 'review_required': True,
+                                   'review_url': url_for('repair_connection_review', task_id=snapshot['id'], pairing=pairing_id)}
+                    else:
+                        from .browser_runner import run_browser
+                        candidate = validate_spec(repair_candidate(original, repair['state']),
+                                                  allow_private=app.config['ALLOW_PRIVATE_TARGETS'])
+                        if not probe_slot.acquire(blocking=False):
+                            raise ValueError('已有账号核对正在进行，请稍后重新修复。')
+                        try:
+                            checked = run_browser(candidate, allow_private=app.config['ALLOW_PRIVATE_TARGETS'], probe=True)
+                        finally:
+                            probe_slot.release()
+                        if not checked.get('ok'):
+                            raise ValueError('官网确认新登录属于其他账号，原任务没有更改。请切回原账号，或另建任务。'
+                                             if checked.get('reason') == 'identity' else
+                                             '官网未能确认原账号的登录，请登录正确账号后重新修复；原任务没有更改。')
+                        if session_pairings.repair_result(pairing_id, payload['code']) is None:
+                            raise ValueError('连接请求已失效，请重新发起修复。')
+                        queued = store.repair_session(snapshot, candidate['storage_state'])
+                        outcome = {'task_id': snapshot['id'], 'task_updated': True, 'verification_queued': queued}
+                except ValueError as exc:
+                    outcome = {'error': str(exc)}
+                except Exception:
+                    outcome = {'error': '账号修复未完成，请返回原任务核对后重试。'}
+                session_pairings.finish_repair(pairing_id, payload['code'], outcome)
+            repaired = session_pairings.repair_result(pairing_id, payload['code'])
+            if repair and repaired is None:
+                return {'error': '连接请求已失效，请返回原任务查看结果后重新发起。'}, 400
+            if repaired is not None:
+                if repaired.get('task_updated'):
+                    repaired['verify_url'] = url_for('site_verify', task_id=repaired['task_id'])
+                result.update(repaired)
+                return result, 400 if repaired.get('error') else 202 if repaired.get('status') == 'processing' else 201
             discovery = session_pairings.claim_discovery(pairing_id, payload["code"])
             if discovery:
                 try:
@@ -821,6 +886,7 @@ def create_app(overrides=None):
             form["enabled"] = bool(task.get("enabled", False))
             form["daily_time"] = request.form.get("daily_time", task.get("daily_time", "08:00"))
             form["timezone"] = request.form.get("timezone", task.get("timezone", app.config["DEFAULT_TIMEZONE"]))
+            pairing_id = ''
             try:
                 form["name"] = form["name"].strip()
                 if not 1 <= len(form["name"]) <= 80 or any(ord(c) < 32 for c in form["name"]):
@@ -916,7 +982,7 @@ def create_app(overrides=None):
                         from .browser_runner import cookie_storage_state
                         state = cookie_storage_state(supplied_cookie, start_url)
                     elif pairing_id:
-                        state = session_pairings.get_session(pairing_id, login_owner(), start_url)
+                        state = session_pairings.get_session(pairing_id, login_owner(), start_url, task_id=task_id, revision=task.get('config_revision'))
                         if state is None:
                             raise ValueError("浏览器连接已过期或网站地址已更改，请重新连接当前网站。")
                     elif upload and upload.filename:
@@ -946,6 +1012,14 @@ def create_app(overrides=None):
                     if form["connection_method"] == "password":
                         spec["browser_login"] = {"url": form["login_url"].strip()}
                 spec = validate_spec(spec, allow_private=app.config["ALLOW_PRIVATE_TARGETS"])
+                previous_account = bound_account(original) if task else None
+                incoming_account = bound_account(spec)
+                if (previous_account and not clear and supplied_method
+                        and (not incoming_account or previous_account['id'] != incoming_account['id'])
+                        and request.form.get('confirm_account_change') != '1'):
+                    raise ValueError('新连接的账号与原任务不同，或无法核对身份。请使用原任务登录修复；如确需替换，请勾选更换账号确认后再保存。')
+                if pairing_id and session_pairings.status(pairing_id, login_owner()).get('review_required'):
+                    raise ValueError('请通过原任务的账号确认页核对并保存修复。')
                 if engine == "browser" and supplied_method == "password":
                     key = account_login.start(login_owner(), form["name"], username, password,
                                               task_id, task.get("config_revision"), spec=spec)
@@ -963,12 +1037,12 @@ def create_app(overrides=None):
                             raise ValueError("新建网站任务时，提供的登录状态需包含允许访问域名的 Cookie 或本地存储。请检查签到页面与允许访问的域名，再重新连接账号。")
                         raise ValueError("新建网站任务时，请先用浏览器扩展连接已登录的网站账号；也可选择备用方式导入 Cookie、Token 或会话文件。")
                 if engine == "browser" and pairing_id:
-                    paired_state = session_pairings.consume(pairing_id, login_owner(), form["start_url"].strip())
+                    paired_state = session_pairings.consume(pairing_id, login_owner(), form["start_url"].strip(), task_id=task_id, revision=task.get('config_revision'))
                     if paired_state is None:
                         raise ValueError("浏览器连接已使用或过期，请重新连接当前网站。")
                     spec["storage_state"] = paired_state
                     spec = validate_spec(spec, allow_private=app.config["ALLOW_PRIVATE_TARGETS"])
-                saved_id = store.save_task(form, spec, task_id)
+                saved_id = store.save_task(form, spec, task_id, expected_revision=task.get('config_revision'))
                 flash("账号已保存，下一步验证签到。验证会执行一次真实签到或奖励领取。", "success")
                 return redirect(url_for("site_verify", task_id=saved_id))
             except (json.JSONDecodeError, UnicodeError):
@@ -993,7 +1067,7 @@ def create_app(overrides=None):
         return render_template("platform_form.html" if platform else "site_form.html", site=site, form=form, task=task, editing=bool(task),
                                engine=engine, error=error, has_session=has_session, flow_step=2,
                                rule_choices=store.rules.choices() if engine == 'browser' else [],
-                               pending_login=pending_login, quick_notice=quick_notice), 400 if error else 200
+                               pending_login=pending_login, quick_notice=quick_notice, expected_account=bound_account(original)), 400 if error else 200
 
     @app.route("/sites/<site_id>/new", methods=["GET", "POST"])
     def site_new(site_id):
@@ -1018,6 +1092,34 @@ def create_app(overrides=None):
             site["start_url"] = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
         return task, site
 
+    @app.route('/tasks/<int:task_id>/repair-review', methods=['GET', 'POST'])
+    def repair_connection_review(task_id):
+        task, site = website_task(task_id)
+        spec = store.spec(task)
+        if spec.get('engine') != 'browser':
+            abort(404)
+        pairing_id = request.args.get('pairing', '')
+        state = session_pairings.get_session(pairing_id, login_owner(), spec['start_url'],
+                                              task_id=task_id, revision=task['config_revision'])
+        if state is None or not session_pairings.status(pairing_id, login_owner()).get('review_required'):
+            flash('修复请求已失效或任务已更改，请重新发起。', 'warning')
+            return redirect(url_for('site_verify', task_id=task_id))
+        error = None
+        if request.method == 'POST':
+            try:
+                if request.form.get('confirm_identity_review') != '1':
+                    raise ValueError('请先到官网核对当前登录的是原任务账号，再勾选确认。')
+                candidate = dict(spec, storage_state=state)
+                candidate = validate_spec(candidate, allow_private=app.config['ALLOW_PRIVATE_TARGETS'])
+                store.repair_session(task, candidate['storage_state'])
+                session_pairings.consume(pairing_id, login_owner(), spec['start_url'],
+                                         task_id=task_id, revision=task['config_revision'])
+                flash('已按你的确认更新原任务登录，正在进行真实签到验证；原计划保持暂停。', 'success')
+                return redirect(url_for('site_verify', task_id=task_id))
+            except ValueError as exc:
+                error = str(exc)
+        return render_template('site_connection_review.html', task=task, site=site, error=error), 400 if error else 200
+
     @app.route("/tasks/<int:task_id>/verify", methods=["GET", "POST"])
     def site_verify(task_id):
         task, site = website_task(task_id)
@@ -1032,6 +1134,7 @@ def create_app(overrides=None):
                              and bool(spec.get("storage_state", {}).get("origins")))
         return render_template("site_verify.html", task=task, site=site, verification=verification, flow_step=3,
                                extension_session=extension_session,
+                               expected_account=bound_account(spec),
                                browser_task=spec.get('engine') == 'browser', api_mode=uses_api(spec),
                                needs_rule=spec.get("engine") == "browser" and not uses_api(spec) and not spec.get("steps"),
                                auto_success=not uses_api(spec) and bool(spec.get("auto_success")))

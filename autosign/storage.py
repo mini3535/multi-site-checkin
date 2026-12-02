@@ -170,6 +170,25 @@ class Store:
                 db.execute("UPDATE runs SET status='interrupted',finished_at=?,message='任务已暂停，取消等待执行。' WHERE task_id=? AND kind='scheduled' AND status='queued'", (stamp(now), task_id))
             return task_id
 
+    def repair_session(self, snapshot, state):
+        """Replace a confirmed session and queue verification in one transaction."""
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            current = db.execute('SELECT * FROM tasks WHERE id=?', (snapshot['id'],)).fetchone()
+            if (current is None or current['config_revision'] != snapshot['config_revision']
+                    or current['sealed_spec'] != snapshot['sealed_spec']):
+                raise ValueError('任务或登录会话已变化，请重新发起修复。')
+            if db.execute("SELECT 1 FROM runs WHERE task_id=? AND status IN ('queued','running')", (snapshot['id'],)).fetchone():
+                raise ValueError('此任务正在执行，请等待结束后重新修复。')
+            spec = self.spec(current)
+            spec['storage_state'] = state
+            sealed = self.cipher.encrypt(json.dumps(spec, ensure_ascii=False).encode()).decode()
+            db.execute('UPDATE tasks SET sealed_spec=?,config_revision=config_revision+1,verified_revision=NULL,enabled=0 WHERE id=?',
+                       (sealed, snapshot['id']))
+            db.execute("INSERT INTO runs(task_id,task_name,kind,status,queued_at,message,config_revision) VALUES (?,?,'manual','queued',?,'等待修复后的签到验证。',?)",
+                       (current['id'], current['name'], stamp(), current['config_revision'] + 1))
+            return True
+
     def toggle_task(self, task_id):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")

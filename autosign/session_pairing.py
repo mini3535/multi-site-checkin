@@ -9,6 +9,7 @@ import time
 from urllib.parse import urlsplit
 
 from .browser_runner import _host, _start_url, _state
+from .browser_auth import origin
 
 PAIRING_TTL = 5 * 60
 MAX_PAIRINGS = 100
@@ -77,6 +78,17 @@ class SessionPairingManager:
         return {"id": pairing_id, "code": pairing_id + "." + token,
                 "host": host, "expires_in": PAIRING_TTL}
 
+    def create_repair(self, owner, task, spec):
+        pairing = self.create(owner, spec['start_url'], spec['allowed_hosts'])
+        with self._lock:
+            item = self._items.get(pairing['id'])
+            if item is None:
+                raise ValueError('登录状态已失效，请刷新页面后重试。')
+            item.update(mode='repair', repair_claimed=False, repair_result=None,
+                        target_id=task['id'], target_revision=task['config_revision'],
+                        target_origin=origin(spec['start_url']))
+        return pairing
+
     def create_discovery(self, owner):
         if not isinstance(owner, str) or not owner:
             raise ValueError("登录状态已过期，请刷新页面后重试。")
@@ -116,12 +128,14 @@ class SessionPairingManager:
             if not hmac.compare_digest(item["token_hash"], hashlib.sha256(token.encode()).digest()):
                 item["attempts"] += 1
                 raise ValueError("连接码不正确，请检查后重试。")
-            if item["state"] is not None or item.get("discovery_claimed"):
+            if item["state"] is not None or item.get("discovery_claimed") or item.get('repair_claimed'):
                 return {"status": "already_connected"}
             page_host = _https_host(page_url)
-            if item["mode"] == "session" and page_host != item["host"]:
+            if item["mode"] != "discovery" and page_host != item["host"]:
                 item["attempts"] += 1
                 raise ValueError("当前浏览器页面与连接码指定的网站不一致。")
+            if item['mode'] == 'repair' and origin(page_url) != item['target_origin']:
+                raise ValueError('当前浏览器页面与原任务的网站来源不一致。')
             if item["mode"] == "discovery":
                 item["host"] = page_host
                 item["hosts"] = [page_host]
@@ -195,13 +209,47 @@ class SessionPairingManager:
                          or item.get("discovery_error") is not None)
             response = {"status": "connected" if connected else "waiting",
                         "host": item["host"]}
-            if item.get("mode") == "discovery":
+            if item.get('mode') == 'repair':
+                response['status'] = ('connected' if item['repair_result'] is not None else
+                                      'processing' if item['repair_claimed'] else 'waiting')
+                response.update(item['repair_result'] or {})
+            elif item.get("mode") == "discovery":
                 response.update({"page_title": item.get("page_title", ""),
                                  "task_id": item.get("task_id"),
                                  "discovery_error": item.get("discovery_error")})
             elif item["state"] is not None:
                 response["hints"] = item.get("hints", self._normalize_hints(None))
             return response
+
+    def claim_repair(self, pairing_id, code):
+        with self._lock:
+            self._prune(self.clock())
+            item = self._items.get(pairing_id)
+            if (item is None or item['mode'] != 'repair' or item['state'] is None
+                    or not self._matches_capability(item, pairing_id, code) or item['repair_claimed']):
+                return None
+            item['repair_claimed'] = True
+            return {'task_id': item['target_id'], 'revision': item['target_revision'],
+                    'state': copy.deepcopy(item['state'])}
+
+    def finish_repair(self, pairing_id, code, result):
+        with self._lock:
+            self._prune(self.clock())
+            item = self._items.get(pairing_id)
+            if (item is None or item['mode'] != 'repair'
+                    or not self._matches_capability(item, pairing_id, code)):
+                return
+            item['repair_result'] = dict(result)
+            if not result.get('review_required'):
+                item['state'] = None
+
+    def repair_result(self, pairing_id, code):
+        with self._lock:
+            self._prune(self.clock())
+            item = self._items.get(pairing_id)
+            if (item is not None and item['mode'] == 'repair'
+                    and self._matches_capability(item, pairing_id, code)):
+                return copy.deepcopy(item['repair_result']) if item['repair_result'] is not None else {'status': 'processing'}
 
     def claim_discovery(self, pairing_id, code):
         with self._lock:
@@ -248,7 +296,7 @@ class SessionPairingManager:
             return False
         return hmac.compare_digest(item["token_hash"], hashlib.sha256(token.encode()).digest())
 
-    def get_session(self, pairing_id, owner, start_url):
+    def get_session(self, pairing_id, owner, start_url, *, task_id=None, revision=None):
         host = _https_host(start_url)
         now = self.clock()
         with self._lock:
@@ -256,11 +304,13 @@ class SessionPairingManager:
             item = self._items.get(pairing_id)
             if (item is None or item["state"] is None
                     or not hmac.compare_digest(item["owner"], str(owner or ""))
-                    or item["host"] != host):
+                    or item["host"] != host
+                    or (item['mode'] == 'repair' and not (item.get('repair_result') or {}).get('review_required'))
+                    or (item['mode'] == 'repair' and (item['target_id'] != task_id or item['target_revision'] != revision))):
                 return None
             return copy.deepcopy(item["state"])
 
-    def consume(self, pairing_id, owner, start_url):
+    def consume(self, pairing_id, owner, start_url, *, task_id=None, revision=None):
         host = _https_host(start_url)
         now = self.clock()
         with self._lock:
@@ -268,7 +318,9 @@ class SessionPairingManager:
             item = self._items.get(pairing_id)
             if (item is None or item["state"] is None
                     or not hmac.compare_digest(item["owner"], str(owner or ""))
-                    or item["host"] != host):
+                    or item["host"] != host
+                    or (item['mode'] == 'repair' and not (item.get('repair_result') or {}).get('review_required'))
+                    or (item['mode'] == 'repair' and (item['target_id'] != task_id or item['target_revision'] != revision))):
                 return None
             self._items.pop(pairing_id, None)
             return copy.deepcopy(item["state"])

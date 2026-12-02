@@ -25,6 +25,8 @@
   </div></section>
   <section class="form-section"><div class="form-section-description"><span class="step-number">03</span><h2>连接账号</h2><p>先在浏览器登录网站，<br>再把账号连接到助手。</p></div><div class="form-section-fields">
     {% if editing and has_session %}<div class="credential-note"><span aria-hidden="true">✓</span> 已保存登录会话。保持原连接方式、凭据留空，会保留原会话。</div>{% endif %}
+    {% if expected_account %}<p class="credential-note">原任务账号：{{ expected_account.label }}。更新登录时请保持同一账号；其他账号建议另建任务。</p>{% endif %}
+    {% if expected_account %}<details class="form-details"><summary>确实需要更换原任务的账号</summary><div class="details-content"><label class="checkbox-label"><input type="checkbox" name="confirm_account_change" value="1"><span>我确认要将此任务更换为另一个账号。此操作会暂停计划并要求重新验证；建议为其他账号另建任务。</span></label></div></details>{% endif %}
     <div class="field"><label for="connection_method">账号连接方式</label><select id="connection_method" name="connection_method"><optgroup label="推荐方式"><option value="session" {% if form.get('connection_method') == 'session' %}selected{% endif %}>浏览器扩展连接已登录账号</option></optgroup><optgroup label="备用方式（需手动操作）"><option value="password" {% if form.get('connection_method') == 'password' %}selected{% endif %}>账号密码登录</option><option value="cookie" {% if form.get('connection_method') == 'cookie' %}selected{% endif %}>手动粘贴 Cookie</option><option value="token" {% if form.get('connection_method') == 'token' %}selected{% endif %}>手动粘贴 Token</option></optgroup></select><p class="field-help">普通使用请选择“浏览器扩展连接已登录账号”。不用查看开发者工具，也不用复制 Cookie 或 Token。</p></div>
     <div data-connection-panel="password">
       <div class="field"><label for="login_url">网站登录页地址 <span class="required">*</span></label><input id="login_url" name="login_url" type="url" value="{{ form.get('login_url', '') }}" maxlength="4096" autocomplete="off" placeholder="https://example.com/login" required><p class="field-help">填写该网站真正输入账号密码的 HTTPS 登录页面。登录和签到使用不同域名时，在上方允许访问的域名中添加登录域名。</p></div>
@@ -45,22 +47,23 @@
     <div data-connection-panel="session" id="session-alternatives">
       <input id="browser_pairing_id" name="browser_pairing_id" type="hidden" value="{{ form.get('browser_pairing_id', '') }}">
       <div class="session-pairing" id="session-pairing"
+           data-task-id="{{ task.id if editing else '' }}"
            data-create-url="{{ url_for('browser_session_pairing_start') }}"
            data-status-template="{{ url_for('browser_session_pairing_status', pairing_id='PAIRING_ID') }}">
         <div><strong>浏览器扩展连接已登录账号</strong><p>意思是：你先在 Chrome 登录目标网站，扩展再把这次登录状态直接交给签到助手。无需在这里填写密码、Cookie 或 Token。</p></div>
         {% include '_connection_access_help.html' %}
         {% include '_browser_extension_install.html' %}
-        <div class="session-pairing-guide"><ol><li>在本页填写签到页面地址；在另一个标签页登录该网站并打开签到页。</li><li>回本页生成并复制连接链接。</li><li><strong>切回目标网站标签页</strong>，打开签到助手扩展，粘贴链接并点击“识别网页并连接账号”。</li><li>回本页看到“浏览器账号已连接”，核对识别结果，再保存并验证。</li></ol><p>这里连接的是当前表单的账号。要从网页直接新增任务，请在网站目录使用“从当前网页自动识别并添加”。</p></div>
+        <div class="session-pairing-guide"><ol><li>首次在本助手页面打开扩展，确认地址并点击“绑定当前助手”。</li><li>在本页填写签到地址并生成请求，保留本页打开。</li><li><strong>切回已登录的目标网站标签页</strong>，打开扩展，核对收到的任务请求并连接。已绑定后无需复制链接；旧扩展仍可粘贴下方备用链接。</li><li>回本页看到“浏览器账号已连接”，核对识别结果，再保存并验证。</li></ol><p>这里连接的是当前表单的账号。要从网页直接新增任务，请在网站目录使用“从当前网页自动识别并添加”。</p></div>
         <button class="button button-secondary" id="session-pairing-start" type="button">生成一次性连接链接</button>
         <div class="pairing-result" id="session-pairing-result" hidden>
           <label for="session-pairing-link">扩展连接链接</label>
           <div class="pairing-link-row"><input id="session-pairing-link" type="text" readonly autocomplete="off"><button class="button button-secondary" id="session-pairing-copy" type="button">复制链接</button></div>
-          <p>这是给扩展使用的短时连接码，不是下载链接。切换到已登录的网站标签页，在扩展中粘贴并点击“识别网页并连接账号”。5 分钟后失效，成功后只能使用一次。</p>
+          <p>这是给旧扩展或未绑定助手时使用的备用连接链接。已绑定的新版扩展可直接读取请求。5 分钟后失效，成功后只能使用一次。</p>
         </div>
         <p class="pairing-status" id="session-pairing-status" role="status" aria-live="polite">登录会话只会发送到此页面所属的签到助手。</p>
       </div>
       <details class="form-details"><summary>改用本机文件导入（备用）</summary><div class="details-content">
-        <p>新版扩展默认使用上面的一次性链接直连。只有扩展无法连接时，才在扩展弹窗展开“改用本机文件导出”，下载 JSON 后上传到这里。文件包含登录凭据，请只上传到自己的签到助手并在导入后删除。</p>
+        <p>新版扩展可绑定助手并读取上面的连接请求。只有扩展无法连接时，才在扩展弹窗展开“改用本机文件导出”，下载 JSON 后上传到这里。文件包含登录凭据，请只上传到自己的签到助手并在导入后删除。</p>
         <div class="field"><label for="storage_state_file">上传登录会话文件</label><input id="storage_state_file" name="storage_state_file" type="file" accept="application/json,.json" class="session-file"><p class="field-help">选择导出的 JSON 文件，最多 512 KiB。</p></div>
         <details class="form-details"><summary>或粘贴完整会话 JSON</summary><div class="details-content"><label class="details-label" for="storage_state">完整会话 JSON</label><textarea id="storage_state" name="storage_state" rows="7" class="code-input" autocomplete="off" spellcheck="false" placeholder='{"cookies": [...], "origins": [...]}'></textarea><p class="field-help">这是浏览器导出的完整会话对象，不是单独的 Cookie 文本。保存后不会回显。</p></div></details>
       </div></details>

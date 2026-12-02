@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
+  {% if session.get('authenticated') %}<meta name="signin-assistant" content="1">{% endif %}
   <title>{% block title %}签到助手{% endblock %}</title>
   <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}" type="image/svg+xml">
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
@@ -11,6 +12,7 @@
   {% if session.get('authenticated') %}<script src="{{ url_for('static', filename='updates.js') }}" defer></script>{% endif %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
+  {% if session.get('authenticated') %}<div id="signin-connector-request" hidden aria-hidden="true"></div>{% endif %}
   <header class="site-header">
     <div class="header-inner">
       <a class="brand" href="{{ url_for('index') }}" aria-label="签到助手首页">

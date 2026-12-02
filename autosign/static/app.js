@@ -253,6 +253,23 @@ const assistantPairingOriginAllowed = () => {
     && ['localhost', '127.0.0.1'].includes(url.hostname));
 };
 const unsupportedAssistantOriginMessage = '当前公网 HTTP 地址不支持扩展连接。请点击“查看连接设置”，使用免自有域名 HTTPS 或已有反向代理配置安全入口。';
+const connectorRequest = document.getElementById('signin-connector-request');
+const clearConnectorRequest = (id) => {
+  if (!connectorRequest) return;
+  try {
+    if (!id || JSON.parse(connectorRequest.textContent || '{}').id === id) connectorRequest.textContent = '';
+  } catch { connectorRequest.textContent = ''; }
+};
+const publishConnectorRequest = (payload) => {
+  if (!connectorRequest) return;
+  const lifetime = Math.min(payload.expires_in || 300, 300) * 1000;
+  connectorRequest.textContent = JSON.stringify({id: payload.id, code: payload.code, mode: payload.mode,
+    start_url: payload.start_url || '', task_id: payload.task_id || null, task_name: payload.task_name || '',
+    expected_account: payload.expected_account || null, assistant_origin: window.location.origin,
+    expires_at: Date.now() + lifetime});
+  window.setTimeout(() => clearConnectorRequest(payload.id), lifetime);
+};
+window.addEventListener('pagehide', () => clearConnectorRequest());
 document.querySelectorAll('[data-connection-access-help]').forEach((panel) => {
   panel.hidden = assistantPairingOriginAllowed();
 });
@@ -285,17 +302,21 @@ if (discoveryPanel) {
         signal: AbortSignal.timeout(10000),
       });
       const payload = await response.json();
+      if (id !== activePairing) return;
       if (!response.ok || payload.status === 'expired') {
+        clearConnectorRequest(id);
         setStatus('识别链接已失效，请重新生成。', true);
         startButton.disabled = false;
         return;
       }
       if (payload.discovery_error) {
+        clearConnectorRequest(id);
         setStatus('网页已连接，但自动创建任务失败：' + payload.discovery_error, true);
         startButton.disabled = false;
         return;
       }
       if (payload.task_id && payload.verify_url) {
+        clearConnectorRequest(id);
         setStatus((payload.page_title || payload.host || '网站') + ' 已自动添加。');
         const link = document.createElement('a');
         const target = new URL(payload.verify_url, window.location.href);
@@ -311,7 +332,7 @@ if (discoveryPanel) {
       }
       setStatus(payload.status === 'connected'
         ? '已读取网页，正在自动创建任务…'
-        : '等待扩展识别。请在已登录的网站标签页中粘贴上方链接。');
+        : '等待扩展识别。保留本页打开，切到已登录的网站打开已绑定的扩展；旧扩展可粘贴备用链接。');
     } catch {
       setStatus('暂时无法读取识别状态，请检查连接后重试。', true);
       startButton.disabled = false;
@@ -319,6 +340,7 @@ if (discoveryPanel) {
     }
     if (Date.now() < deadline) timer = window.setTimeout(() => poll(id), 1500);
     else {
+      clearConnectorRequest(id);
       setStatus('等待超时，请重新生成识别链接。', true);
       startButton.disabled = false;
     }
@@ -326,6 +348,7 @@ if (discoveryPanel) {
 
   startButton.addEventListener('click', async () => {
     window.clearTimeout(timer);
+    clearConnectorRequest(activePairing);
     activePairing = '';
     startButton.disabled = true;
     resultPanel.hidden = true;
@@ -345,12 +368,13 @@ if (discoveryPanel) {
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || '识别链接创建失败。');
       activePairing = payload.id;
+      publishConnectorRequest(payload);
       const pairingUrl = new URL('/', window.location.origin);
       pairingUrl.hash = 'signin-pairing=' + encodeURIComponent(payload.code);
       linkField.value = pairingUrl.href;
       resultPanel.hidden = false;
       deadline = Date.now() + (payload.expires_in || 300) * 1000;
-      setStatus('链接已生成。打开已登录的网站扩展，粘贴链接并点击识别。');
+      setStatus('请求已生成。保留本页打开，切到已登录的网站打开扩展，核对请求并连接；未绑定或旧扩展仍可粘贴链接。');
       await poll(activePairing);
     } catch (error) {
       setStatus(error.message || '识别链接创建失败，请刷新页面后重试。', true);
@@ -421,8 +445,10 @@ if (pairingPanel) {
         signal: AbortSignal.timeout(10000),
       });
       const payload = await response.json();
+      if (id !== activePairing) return;
       if (!response.ok || payload.status === 'expired') throw new Error('连接码已过期，请重新生成。');
       if (payload.status === 'connected') {
+        clearConnectorRequest(id);
         pairingField.value = id;
         const applied = applyHints(payload.hints);
         startButton.disabled = false;
@@ -439,7 +465,7 @@ if (pairingPanel) {
         setStatus(notes.join(' '));
         return;
       }
-      setStatus('等待扩展连接。请在已登录的网站标签页中粘贴上方链接。');
+      setStatus('等待扩展连接。保留本页打开，在已登录的网站打开已绑定的扩展；旧扩展可粘贴备用链接。');
     } catch (error) {
       setStatus(error.message || '暂时无法读取连接状态，请刷新后重试。', true);
       startButton.disabled = false;
@@ -450,6 +476,7 @@ if (pairingPanel) {
 
   startButton.addEventListener('click', async () => {
     window.clearTimeout(pollTimer);
+    clearConnectorRequest(activePairing);
     pairingField.value = '';
     activePairing = '';
     startButton.disabled = true;
@@ -464,6 +491,7 @@ if (pairingPanel) {
         csrf_token: csrf,
         start_url: document.getElementById('start_url')?.value || '',
         allowed_hosts: document.getElementById('allowed_hosts')?.value || '',
+        task_id: pairingPanel.dataset.taskId || '',
       });
       const response = await fetch(pairingPanel.dataset.createUrl, {
         method: 'POST', body: data, headers: {Accept: 'application/json'},
@@ -472,12 +500,13 @@ if (pairingPanel) {
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || '连接请求创建失败。');
       activePairing = payload.id;
+      publishConnectorRequest(payload);
       const pairingUrl = new URL('/', window.location.origin);
       pairingUrl.hash = 'signin-pairing=' + encodeURIComponent(payload.code);
       linkField.value = pairingUrl.href;
       resultPanel.hidden = false;
       startButton.textContent = '重新生成连接链接';
-      setStatus('连接链接有效 5 分钟。请只粘贴到你安装的签到助手扩展中。');
+      setStatus('请求有效 5 分钟。保留本页打开，到已登录的网站打开已绑定的扩展即可连接；下方链接供旧扩展备用。');
       await pollPairing(activePairing);
     } catch (error) {
       setStatus(error.message || '连接请求创建失败，请检查起始页面地址。', true);
@@ -495,6 +524,83 @@ if (pairingPanel) {
       linkField.select();
       setStatus('浏览器不允许自动复制，已选中链接，请按 Ctrl+C 或 ⌘C。');
     }
+  });
+  for (const id of ['start_url', 'allowed_hosts']) document.getElementById(id)?.addEventListener('input', () => {
+    window.clearTimeout(pollTimer);
+    clearConnectorRequest(activePairing);
+    activePairing = '';
+    pairingField.value = '';
+    resultPanel.hidden = true;
+    setStatus('网站地址或允许域名已更改，请重新生成连接请求。');
+  });
+}
+
+const repairPanel = document.getElementById('repair-connection');
+if (repairPanel) {
+  const button = document.getElementById('repair-start');
+  const message = document.getElementById('repair-status');
+  const linkField = document.getElementById('repair-link');
+  let active = '';
+  let timer = 0;
+  const report = (text, error = false) => {
+    message.textContent = text;
+    message.dataset.state = error ? 'error' : 'ok';
+  };
+  const poll = async (id) => {
+    if (id !== active) return;
+    try {
+      const response = await fetch(repairPanel.dataset.statusTemplate.replace('PAIRING_ID', encodeURIComponent(id)), {
+        headers: {Accept: 'application/json'}, cache: 'no-store', signal: AbortSignal.timeout(10000),
+      });
+      const payload = await response.json();
+      if (id !== active) return;
+      if (!response.ok || payload.status === 'expired') throw new Error('请求已失效，请重新发起修复。');
+      if (payload.error) throw new Error(payload.error);
+      if (payload.task_updated || payload.review_required) {
+        clearConnectorRequest(id);
+        const target = new URL(payload.verify_url || payload.review_url, window.location.href);
+        if (target.origin !== window.location.origin) throw new Error('返回地址无效，请返回原任务查看。');
+        window.location.assign(target.href);
+        return;
+      }
+      report(payload.status === 'processing' ? '已收到新登录，正在向官网核对原账号…'
+        : '等待扩展。请保留本页打开，到官网已登录标签页打开扩展，核对原任务后确认修复。');
+      timer = window.setTimeout(() => poll(id), 1500);
+    } catch (error) {
+      clearConnectorRequest(id);
+      report(error.message || '暂时无法读取结果，请返回原任务确认后重试。', true);
+      button.disabled = false;
+    }
+  };
+  button.addEventListener('click', async () => {
+    window.clearTimeout(timer);
+    clearConnectorRequest(active);
+    active = '';
+    button.disabled = true;
+    if (!assistantPairingOriginAllowed()) {
+      report(unsupportedAssistantOriginMessage, true);
+      button.disabled = false;
+      return;
+    }
+    try {
+      report('正在为原任务创建修复请求…');
+      const response = await fetch(repairPanel.dataset.createUrl, {method: 'POST',
+        body: new URLSearchParams({csrf_token: repairPanel.dataset.csrf}),
+        headers: {Accept: 'application/json'}, credentials: 'same-origin', cache: 'no-store'});
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || '无法发起修复，请刷新页面后重试。');
+      active = payload.id;
+      publishConnectorRequest(payload);
+      const url = new URL('/', window.location.origin);
+      url.hash = 'signin-pairing=' + encodeURIComponent(payload.code);
+      linkField.value = url.href;
+      document.getElementById('repair-result').hidden = false;
+      await poll(active);
+    } catch (error) { report(error.message, true); button.disabled = false; }
+  });
+  document.getElementById('repair-copy')?.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(linkField.value); report('修复链接已复制，请只粘贴到自己的扩展。'); }
+    catch { linkField.focus(); linkField.select(); report('请按 Ctrl+C 或 ⌘C 复制已选中的链接。'); }
   });
 }
 

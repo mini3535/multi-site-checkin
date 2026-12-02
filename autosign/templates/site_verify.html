@@ -4,6 +4,7 @@
 <a class="back-link" href="{{ url_for('site_edit', task_id=task.id) }}">← 返回连接账号</a>
 {% include '_setup_steps.html' %}
 <div class="form-heading"><h1>验证签到</h1><p class="muted">{{ task.name }} · {{ site.name }}。先确认这个账号可以签到，再开启每日计划。</p></div>
+{% if expected_account %}<p class="credential-note">原任务账号：{{ expected_account.label }}</p>{% endif %}
 {% set run = verification.run %}
 {% set pending = run and run.status in ['queued', 'running'] %}
 {% set reconnect = run and run.status in ['needs_login', 'needs_verification'] %}
@@ -21,7 +22,8 @@
     <div class="setup-actions"><a class="button button-secondary" href="{{ url_for('site_verify', task_id=task.id) }}">刷新结果</a></div>
   {% elif verification.ready %}
     <p>已根据预设条件确认成功或今日已签到。你也可以到官网核对奖励记录。</p>
-    <div class="setup-actions"><a class="button button-primary" href="{{ url_for('site_schedule', task_id=task.id) }}">下一步：每天自动执行 →</a></div>
+    {% if not task.enabled and task.config_revision > 1 %}<p>原计划已保留：每天 {{ task.daily_time }}（{{ task.timezone }}）。确认后可恢复。</p>{% endif %}
+    <div class="setup-actions"><a class="button button-primary" href="{{ url_for('site_schedule', task_id=task.id) }}">{{ '恢复原来的每日计划 →' if not task.enabled and task.config_revision > 1 else '下一步：每天自动执行 →' }}</a></div>
   {% elif reconnect %}
     {% if run.status == 'needs_verification' %}<p>请在官网完成人工验证，再回到此任务更新登录状态。</p>
     {% elif extension_session %}<p>在 Chrome 打开下方「前往官网核对」并登录，再用扩展重新连接这个任务。</p>
@@ -41,4 +43,21 @@
   <div class="setup-secondary">{% if site.start_url %}<a href="{{ site.start_url }}" target="_blank" rel="noopener noreferrer">前往官网核对 ↗</a>{% endif %}<a href="{{ url_for('index') }}">保存进度，稍后继续</a></div>
   {% if browser_task and not pending %}<form method="post" action="{{ url_for('check_login', task_id=task.id) }}" data-busy="正在核对账号…"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="text-button">仅检查登录，不签到</button></form>{% endif %}
 </section>
+{% if browser_task and not pending %}
+<section class="session-pairing" id="repair-connection" data-create-url="{{ url_for('repair_connection_start', task_id=task.id) }}"
+         data-status-template="{{ url_for('browser_session_pairing_status', pairing_id='PAIRING_ID') }}" data-csrf="{{ csrf_token() }}" aria-labelledby="repair-title">
+  <h2 id="repair-title">修复此任务的登录</h2>
+  <p>先在官网重新登录原账号。点击下方按钮，保留本页打开，再到官网标签页打开已绑定的扩展，核对任务和账号并确认修复。</p>
+  <p>{{ '官网会核对新登录是否属于 ' + expected_account.label + '；账号不符时不会保存。' if expected_account else '此网站无法自动核对账号。新会话只会暂存，需回原任务人工确认后保存。' }} 修复后会执行一次真实签到验证，原计划保持暂停，成功后可恢复。</p>
+  {% include '_connection_access_help.html' %}
+  {% include '_browser_extension_install.html' %}
+  <button class="button button-primary" id="repair-start" type="button">发起原任务登录修复</button>
+  <div id="repair-result" class="pairing-result" hidden>
+    <label for="repair-link">备用：旧扩展可粘贴此一次性链接</label>
+    <div class="pairing-link-row"><input id="repair-link" readonly autocomplete="off"><button class="button button-secondary" id="repair-copy" type="button">复制链接</button></div>
+    <p>5 分钟有效，仅用于当前任务。请勿将链接发给他人。</p>
+  </div>
+  <p class="pairing-status" id="repair-status" role="status" aria-live="polite"></p>
+</section>
+{% endif %}
 {% endblock %}

@@ -45,6 +45,8 @@ MIT 许可证：[LICENSE](LICENSE) · [第三方软件声明](THIRD_PARTY_NOTICE
 
 推荐从部署后的助手页面下载扩展，确保与服务器版本一致。扩展尚未上架 Chrome 网上应用店：解压 ZIP，在 `chrome://extensions` 开启“开发者模式”，点击“加载已解压的扩展程序”并选择解压文件夹。更新时用新包覆盖原文件夹，再在扩展管理页刷新。弹窗应有链接输入框和“识别网页并连接账号”按钮。
 
+v1.4.0 起，首次在已登录的助手页面打开扩展，确认地址后点击“绑定当前助手”。之后网站发起连接并保持标签页打开，切到目标网站打开扩展即可收到请求；多个请求需明确选择。原任务登录失效时，可在“验证签到”页发起修复，核对原账号后更新登录并执行真实验证，成功后恢复原计划。旧扩展的一次性链接方式仍保留。
+
 源码使用者也可下载仓库中的[当前扩展 ZIP](https://github.com/mini3535/multi-site-checkin/raw/refs/heads/main/signin-session-exporter.zip)。完整步骤见[扩展指南](browser-extension/README.md)。
 
 目标网站必须使用 HTTPS；签到助手可使用自己的 HTTPS 域名、免自有域名的 HTTPS 入口，或仅在本机通过 `localhost` / `127.0.0.1` 访问（例如 SSH 隧道）。公网 HTTP 不支持浏览器连接，目录与表单会提供「查看连接设置」入口；其他访问方式也可随时从顶部“使用指引”查阅。连接链接五分钟过期且只能使用一次。详细说明见[扩展指南](browser-extension/README.md)。
@@ -118,7 +120,7 @@ cd /root/multi-site-checkin &&
 使用 Python 3.12+ 安装 `requirements.txt`，并准备 Playwright Chromium 后运行 Python 测试；Node.js 22+ 用于扩展测试。发布前检查：
 
     python -m unittest discover -s tests -v
-    node --test browser-extension/popup.test.cjs
+    node --test browser-extension/*.test.cjs
     python tools/package_extension.py --check
 
 修改扩展后，运行 `python tools/package_extension.py` 更新唯一的 ZIP，再提交源码和 ZIP。CI 会先检查脚本和扩展，再构建、验证并发布双架构镜像。

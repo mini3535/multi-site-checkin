@@ -30,7 +30,8 @@ jobs:
           node --check autosign/static/account_login.js
           node --check autosign/static/updates.js
           node --check browser-extension/popup.js
-          node --test browser-extension/popup.test.cjs
+          node --check browser-extension/connector.js
+          node --test browser-extension/*.test.cjs
       - name: Check deployment script syntax
         run: |
           sh -n install.sh
