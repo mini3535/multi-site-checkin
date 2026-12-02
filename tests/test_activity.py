@@ -64,6 +64,16 @@ class ActivityFlowTests(unittest.TestCase):
             self.assertFalse(deliver(url,{})); self.assertFalse(fetch.call_args.kwargs['allow_private'])
             self.assertEqual(fetch.call_args.kwargs['allowed_requests'],{('POST',url)})
 
+    def test_rejected_refresh_notice_uses_only_a_known_fixed_message(self):
+        self.finish('needs_login',{'reason':'refresh_invalid','message':'fixture-private-token'})
+        message=self.store.activity.inbox()[0]['message']
+        self.assertIn('网站已拒绝此账号的刷新凭据',message)
+        self.assertNotIn('fixture-private-token',message)
+        self.finish('success')
+        self.finish('needs_login',{'reason':'fixture-private-token','message':'fixture-private-token'})
+        message=self.store.activity.inbox()[0]['message']
+        self.assertIn('账号登录已过期',message); self.assertNotIn('fixture-private-token',message)
+
     def test_legacy_record_shows_amount_slots_and_balance_refresh_is_read_only(self):
         run_id=self.finish('already_done')
         html=self.client.get('/').get_data(as_text=True)

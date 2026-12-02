@@ -14,6 +14,7 @@ CHECKIN = '/api/v1/user/checkin'
 REFRESH = '/api/v1/auth/refresh'
 API_MESSAGES = {
     'identity': '网站返回的账号与已连接的账号不一致，请重新连接。',
+    'refresh_invalid': '网站已拒绝此账号的刷新凭据，请重新连接；原会话可能已退出、撤销或过期。',
     'profile': '未能从网站确认当前账号，未执行签到。',
     'protocol': '网站没有返回兼容的签到状态，请核对模板或改用网页步骤。',
     'disabled': '该网站未开放每日签到。',
@@ -133,7 +134,7 @@ def run_api(spec, *, probe=False, read_balance=False, allow_private=False, trans
             if 300 <= status < 400:
                 raise Problem('needs_login' if urlsplit(headers.get('location', '')).path.rstrip('/').endswith('/login') else 'unsupported')
             if status == 401 or (path == REFRESH and status == 400) or code in (401, 'UNAUTHORIZED', 'TOKEN_EXPIRED') or reason == 'TOKEN_EXPIRED':
-                raise Problem('needs_login')
+                raise Problem('needs_login', 'refresh_invalid' if path == REFRESH else None)
             if status == 403:
                 raise Problem('needs_verification')
             if path == CHECKIN and method == 'POST' and reason == 'CHECKIN_ALREADY_CLAIMED':
@@ -196,6 +197,13 @@ def run_api(spec, *, probe=False, read_balance=False, allow_private=False, trans
             local[:] = [e for e in local if e['name'] != 'auth_user']
             local.append({'name': 'auth_user', 'value': entries['auth_user']})
             changed = True
+        # A daily token can expire between the read-only checks and the claim.
+        # Rotate before entering that window: a submitted claim is never replayed.
+        expires = entries.get('token_expires_at', '')
+        if (not refreshed and entries.get('refresh_token') and isinstance(expires, str)
+                and 0 < len(expires) <= 16 and expires.isascii() and expires.isdecimal()
+                and 0 < int(expires) <= (time.time() + 120) * 1000):
+            user = renew(Problem('needs_login'))
         values['balance_before'] = user.get('balance')
         try:
             done = status_today()

@@ -727,6 +727,8 @@ def run_browser(spec, allow_private=False, *, probe=False, read_balance=False):
         state = _state(output["_storage_state"], spec["allowed_hosts"]) if "_storage_state" in output else None
         reason = output.get("reason")
         answer = result(status, state, reason if isinstance(reason, str) else None)
+        if status == 'needs_login' and reason == 'refresh_invalid':
+            answer['reason'] = reason
         if not probe or read_balance:
             if not probe and uses_api(spec) and '_renewed_state' in output:
                 answer['_renewed_state'] = _state(output['_renewed_state'], spec['allowed_hosts'])

@@ -7,6 +7,7 @@ import sys
 from zoneinfo import ZoneInfo
 
 from .evidence import image_bytes
+from .checkin_api import API_MESSAGES
 from .notification_channels import CHANNELS, channel_config, deliver_channel, webhook_url
 from .schedule import stamp, utcnow
 
@@ -99,7 +100,10 @@ class Activity:
         if run['status'] in ERRORS:
             last = db.execute('SELECT status FROM runs WHERE task_id=? AND config_revision=? AND id<? ORDER BY id DESC LIMIT 1', previous).fetchone()
             if not last or last['status'] != run['status']:
-                self.add_notice(db, run, 'error', ERRORS[run['status']] + '\n' + amount)
+                message = (API_MESSAGES['refresh_invalid']
+                           if run['status'] == 'needs_login' and result.get('reason') == 'refresh_invalid'
+                           else ERRORS[run['status']])
+                self.add_notice(db, run, 'error', message + '\n' + amount)
             if result.get('_image') and snapshot and self.store.spec(snapshot).get('failure_screenshot'):
                 raw = image_bytes(result['_image'])
                 if raw:

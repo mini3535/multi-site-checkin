@@ -140,3 +140,60 @@ class ApiCheckinTests(unittest.TestCase):
         self.assertEqual(out['status'],'already_done');self.assertEqual(calls.count(('POST',REFRESH)),1)
         out,calls,_=self.exercise(auth,ok({'enabled':True,'claimed_today':False}),expired)
         self.assertEqual(out['status'],'needs_login');self.assertNotIn(('POST',REFRESH),calls)
+
+    def test_near_expiry_rotates_before_any_checkin_and_uses_verified_account_balance(self):
+        task=spec()
+        task['storage_state']['origins'][0]['localStorage'].append({'name':'token_expires_at','value':'10120000'})
+        original=deepcopy(task)
+        fresh=ok({'access_token':'fixture-new','refresh_token':'fixture-rotated','expires_in':86400})
+        with patch('autosign.checkin_api.time.time',return_value=10000):
+            out,calls,transport=self.exercise(ok({'id':19,'balance':5}),fresh,ok({'id':19,'balance':7}),
+                ok({'enabled':True,'claimed_today':False}),ok({'status':{'claimed_today':True},'amount':3}),
+                ok({'id':19,'balance':10}),task=task)
+        self.assertEqual(out['status'],'success')
+        self.assertEqual(calls,[('GET',PROFILE),('POST',REFRESH),('GET',PROFILE),('GET',CHECKIN),('POST',CHECKIN),('GET',PROFILE)])
+        self.assertEqual(out['metrics'],{'balance_before':'7','reward':'3','balance_after':'10'})
+        self.assertTrue(all(c.args[2]['Authorization']=='Bearer fixture-new' for c in transport.call_args_list[2:]))
+        renewed={e['name']:e['value'] for e in out['_renewed_state']['origins'][0]['localStorage']}
+        self.assertEqual(renewed['token_expires_at'],'96400000')
+        self.assertEqual(task,original)
+
+    def test_near_expiry_never_rotates_read_only_probes_or_missing_refresh_tokens(self):
+        task=spec(); local=task['storage_state']['origins'][0]['localStorage']
+        local.append({'name':'token_expires_at','value':'10001000'})
+        with patch('autosign.checkin_api.time.time',return_value=10000):
+            out,calls,_=self.exercise(ok({'id':19}),task=task,probe=True)
+            self.assertEqual(out['status'],'success'); self.assertEqual(calls,[('GET',PROFILE)])
+            transport=Mock(return_value=ok({'id':19,'balance':8}))
+            self.assertEqual(run_api(task,read_balance=True,transport=transport)['status'],'success')
+            transport.assert_called_once()
+            local[:]=[e for e in local if e['name']!='refresh_token']
+            out,calls,_=self.exercise(ok({'id':19}),ok({'enabled':True,'claimed_today':True}),task=task)
+            self.assertEqual(out['status'],'already_done'); self.assertNotIn(('POST',REFRESH),calls)
+
+    def test_far_or_invalid_expiry_metadata_does_not_force_rotation(self):
+        for expiry in ('10120001','bad','-1','0','9'*17,'١٠٠٠١٠٠٠',None):
+            with self.subTest(expiry=expiry), patch('autosign.checkin_api.time.time',return_value=10000):
+                task=spec(); task['storage_state']['origins'][0]['localStorage'].append({'name':'token_expires_at','value':expiry})
+                out,calls,_=self.exercise(ok({'id':19}),ok({'enabled':True,'claimed_today':True}),task=task)
+                self.assertEqual(out['status'],'already_done'); self.assertNotIn(('POST',REFRESH),calls)
+
+    def test_proactive_rotation_never_accepts_another_account_or_retries_refresh(self):
+        task=spec(); task['storage_state']['origins'][0]['localStorage'].append({'name':'token_expires_at','value':'10001000'})
+        fresh=ok({'access_token':'fixture-new','refresh_token':'fixture-rotated','expires_in':1})
+        with patch('autosign.checkin_api.time.time',return_value=10000):
+            out,calls,_=self.exercise(ok({'id':19}),fresh,ok({'id':20}),task=task)
+            self.assertEqual(out,{'status':'needs_login','reason':'identity'})
+            self.assertNotIn(('GET',CHECKIN),calls)
+            out,calls,_=self.exercise({'status_code':401},fresh,ok({'id':19}),{'status_code':401},task=task)
+            self.assertEqual(out['status'],'needs_login'); self.assertEqual(calls.count(('POST',REFRESH)),1)
+
+    def test_rejected_refresh_has_a_safe_specific_reason_across_process_boundary(self):
+        out,calls,_=self.exercise({'status_code':401},{'status_code':401,'body':'{"code":401,"reason":"REFRESH_TOKEN_INVALID"}'})
+        self.assertEqual(out,{'status':'needs_login','reason':'refresh_invalid'})
+        self.assertEqual(calls,[('GET',PROFILE),('POST',REFRESH)])
+        child=Mock(returncode=0); child.communicate.return_value=(json.dumps(out).encode(),b''); child.poll.return_value=0
+        with patch('autosign.browser_runner.subprocess.Popen',return_value=child):
+            result=run_browser(spec())
+        self.assertEqual(result['reason'],'refresh_invalid')
+        self.assertIn('刷新凭据',result['message']); self.assertNotIn('_renewed_state',result)
