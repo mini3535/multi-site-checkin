@@ -683,6 +683,20 @@ class SiteAppTests(unittest.TestCase):
         self.assertNotIn('class="task-guidance"', page)
         self.assertIn("等待执行", page)
 
+    def test_chatflows_checkin_task_saves_verified_reward_and_balance_defaults(self):
+        storage_state = session_state()
+        storage_state['cookies'][0]['domain'] = 'ai.chatflowsai.com'
+        storage_state['origins'][0]['origin'] = 'https://ai.chatflowsai.com'
+        task_id = self.create_browser(start_url='https://ai.chatflowsai.com/custom/daily-checkin',
+                                      allowed_hosts='ai.chatflowsai.com',
+                                      storage_state=json.dumps(storage_state))
+        spec = self.store.spec(self.store.get_task(task_id))
+        self.assertEqual(spec['balance_selector'], '#balance')
+        self.assertEqual(spec['reward_selector'], '#msg')
+        page = self.client.get(f'/tasks/{task_id}/site-edit').get_data(as_text=True)
+        self.assertRegex(page, r'id="balance_selector"[^>]*value="#balance"')
+        self.assertRegex(page, r'id="reward_selector"[^>]*value="#msg"')
+
     def test_expired_browser_session_offers_reconnect_instead_of_repeated_verification(self):
         task_id = self.create_browser(login_selector='', verification_selector='',
                                       start_url='https://example.com/daily?token=private-link-value#private-fragment')

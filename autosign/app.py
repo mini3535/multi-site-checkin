@@ -22,6 +22,7 @@ from .session_pairing import SessionPairingManager
 from .xingchi import task_spec as xingchi_spec
 from .checkin_api import uses_api
 from .connection_identity import bound_account, repair_candidate
+from .browser_page_rules import known_metric_defaults
 from . import update_client
 
 
@@ -864,6 +865,10 @@ def create_app(overrides=None):
         if prefill and not task:
             for name, value in prefill.items():
                 if name in form and isinstance(value, str):
+                    form[name] = value
+        if engine == 'browser':
+            for name, value in known_metric_defaults(form['start_url']).items():
+                if name in form and not form.get(name):
                     form[name] = value
         if platform:
             for item in credential_fields:
