@@ -31,6 +31,15 @@ def sample(url='https://signin.example/checkin'):
 
 
 class ValidationTests(unittest.TestCase):
+    def test_chatflows_receipt_parser_accepts_only_numeric_balance_or_explicit_reward_receipt(self):
+        from autosign.browser_runner import _parse_page_amount
+        self.assertEqual(_parse_page_amount('1,330.98'), '1330.98')
+        self.assertEqual(_parse_page_amount('签到成功，已领取 +50 额度', reward=True), '50')
+        self.assertEqual(_parse_page_amount('50'), '50')
+        self.assertIsNone(_parse_page_amount('每天北京时间 12:00 可签到一次，免费领取 50 额度', reward=True))
+        self.assertIsNone(_parse_page_amount('签到时间：2026/12/11 10:11:17', reward=True))
+        self.assertIsNone(_parse_page_amount('签到成功，已领取 -50 额度', reward=True))
+
     def test_auto_success_allows_missing_site_specific_success_text(self):
         self.assertNotIn("auto_success", validate_browser_spec(sample()))
         spec = sample()
@@ -123,6 +132,30 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(len(normalized['storage_state']['cookies']), 1)
         self.assertEqual(normalized['storage_state']['cookies'][0]['name'], 'session')
 
+    def test_chatflows_metric_defaults_are_scoped_to_the_exact_checkin_page(self):
+        from autosign.browser_page_rules import known_metric_defaults
+        for url in ('https://ai.chatflowsai.com/custom/daily-checkin',
+                    'https://ai.chatflowsai.com/custom/daily-checkin/'):
+            with self.subTest(url=url):
+                self.assertEqual(known_metric_defaults(url),
+                                 {'balance_selector': '#balance', 'reward_selector': '#msg'})
+        for url in ('https://evil-ai.chatflowsai.com/custom/daily-checkin',
+                    'https://ai.chatflowsai.com.evil.test/custom/daily-checkin',
+                    'https://ai.chatflowsai.com/custom/other',
+                    'https://ai.chatflowsai.com:8443/custom/daily-checkin',
+                    'http://ai.chatflowsai.com/custom/daily-checkin'):
+            with self.subTest(url=url):
+                self.assertEqual(known_metric_defaults(url), {})
+        spec = sample('https://ai.chatflowsai.com/custom/daily-checkin')
+        spec.update(allowed_hosts=['ai.chatflowsai.com'], balance_selector='', reward_selector='')
+        validated = validate_browser_spec(spec)
+        self.assertEqual(validated['balance_selector'], '#balance')
+        self.assertEqual(validated['reward_selector'], '#msg')
+        spec.update(balance_selector='#my-balance', reward_selector='#my-reward')
+        validated = validate_browser_spec(spec)
+        self.assertEqual(validated['balance_selector'], '#my-balance')
+        self.assertEqual(validated['reward_selector'], '#my-reward')
+
     def test_browser_start_url_supports_spa_fragment(self):
         spec = sample('https://signin.example/app#/daily')
         self.assertEqual(validate_browser_spec(spec)['start_url'], 'https://signin.example/app#/daily')
@@ -196,6 +229,12 @@ class MockWebsite(BaseHTTPRequestHandler):
             '/public-guide': '<p>退出登录</p><input type="password" value="fixture-hidden"><p>今日已签到</p>',
             '/forum-reward': '''<span id="balance">1,210.50 积分</span><span id="reward"></span><p id="result"></p>
                 <button id="sign" onclick="fetch('/api/sign',{method:'POST'}).then(()=>{balance.textContent='1,212 积分';reward.textContent='+1.50 积分';result.textContent='签到成功'})">签到</button>''',
+            '/chatflows-reward': '''<span id="balance">1,280.98</span><span id="msg"></span>
+                <button id="sign" onclick="fetch('/api/sign',{method:'POST'}).then(()=>{balance.textContent='1,330.98';msg.textContent='签到成功，已领取 +50 额度'})">签到领取 50 额度</button>''',
+            '/chatflows-embedded': "<iframe src='/chatflows-reward'></iframe>",
+            '/chatflows-already': '''<span id="balance">1,330.98</span><p>本轮已签到</p>
+                <p id="msg">签到时间：2026/12/11 10:11:17</p>
+                <p>每天北京时间 12:00 可签到一次，免费领取 50 额度。</p><button id="sign" disabled>已领取</button>''',
             '/spa-expired': '<script>history.replaceState(null,"","/#/login?token=fixture-secret")</script><input type="password">',
             '/login.php': '<input type="password"><p>今日已签到</p>',
             '/sign-expired': '<button id="sign" onclick="location.replace(\'/auth/login?token=fixture-secret\')">签到</button>',
@@ -520,6 +559,23 @@ class BrowserIntegrationTests(unittest.TestCase):
         spec = self.spec('/already'); spec.update(balance_selector='p', reward_selector='p')
         result = run_browser(spec, allow_private=True)
         self.assertEqual(result['status'], 'already_done'); self.assertNotIn('metrics', result)
+
+    def test_chatflows_receipt_provides_real_reward_and_balance_without_guessing_static_reward(self):
+        spec = self.spec('/chatflows-embedded')
+        spec.update(balance_selector='#balance', reward_selector='#msg', auto_success=True)
+        result = run_browser(spec, allow_private=True)
+        self.assertEqual(result['status'], 'success', result)
+        self.assertEqual(result['metrics'],
+                         {'balance_before': '1280.98', 'balance_after': '1330.98', 'reward': '50'})
+        self.assertEqual(MockWebsite.posts, 1)
+
+    def test_already_done_chatflows_page_still_reads_balance_without_inventing_reward(self):
+        spec = self.spec('/chatflows-already')
+        spec.update(balance_selector='#balance', reward_selector='#msg', auto_success=True)
+        result = run_browser(spec, allow_private=True)
+        self.assertEqual(result['status'], 'already_done', result)
+        self.assertEqual(result['metrics'], {'balance_after': '1330.98'})
+        self.assertEqual(MockWebsite.posts, 0)
 
     def test_inferred_login_allows_normal_refresh_before_declaring_session_expired(self):
         spec = self.spec('/refreshing')

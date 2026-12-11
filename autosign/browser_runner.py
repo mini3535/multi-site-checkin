@@ -21,6 +21,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 from .runner import _normalize_url, _resolve, _TargetBlocked
 from .checkin_api import API_MESSAGES, amount, metrics, uses_api
+from .browser_page_rules import known_metric_defaults
 from .evidence import capture, image_bytes
 
 MAX_RUN_SECONDS = 90
@@ -42,6 +43,20 @@ FAILURE_MESSAGES = {
     "step_timeout": "找到签到操作，但未能在等待时间内完成。请检查按钮是否可用，或页面是否需要人工验证。",
     "result_not_found": "网页操作已完成，但未找到明确的签到成功或今日已签到提示。请到官网核对结果，再更新提示规则。",
 }
+_PAGE_AMOUNT = r'[$¥￥]?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:额度|积分|金币|点|元|USD|CNY)?'
+_REWARD_CONFIRMATION = re.compile(
+    r'(?:每日)?签到成功[，,]\s*已(?:领取|获得)\s*\+\s*'
+    r'((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:额度|积分|金币|点|元|USD|CNY)',
+    re.IGNORECASE,
+)
+
+
+def _parse_page_amount(text, *, reward=False):
+    """Parse a number or an explicit success receipt from a designated element."""
+    match = re.fullmatch(_PAGE_AMOUNT, text, re.ASCII)
+    if not match and reward:
+        match = _REWARD_CONFIRMATION.fullmatch(text)
+    return amount(match[1].replace(',', '')) if match else None
 
 
 def _text(value, label, *, required=False, limit=1024):
@@ -236,6 +251,9 @@ def validate_browser_spec(spec, allow_private=False):
         normalized['authenticated_selector'] = marker
     for key, label in (('balance_selector', '余额元素'), ('reward_selector', '本次收益元素')):
         if selector := _text(spec.get(key, ''), label):
+            normalized[key] = selector
+    for key, selector in known_metric_defaults(start_url).items():
+        if not normalized.get(key):
             normalized[key] = selector
     if type(spec.get('failure_screenshot', False)) is not bool:
         raise ValueError('失败截图设置无效。')
@@ -454,9 +472,7 @@ def _run_browser_in_process(spec, allow_private=False, probe=False):
                 targets = visible_matches(scopes, selector)
                 if len(targets) == 1:
                     text = targets[0].inner_text(timeout=timeout(600)).strip()
-                    match = re.fullmatch(r'[$¥￥]?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:积分|金币|点|元|USD|CNY)?', text, re.ASCII)
-                    if match:
-                        return amount(match[1].replace(',', ''))
+                    return _parse_page_amount(text, reward=key == 'reward_selector')
             except (BrowserError, ValueError, TimeoutError):
                 pass  # Optional metrics cannot invalidate a confirmed check-in.
         return None
@@ -506,7 +522,7 @@ def _run_browser_in_process(spec, allow_private=False, probe=False):
                 text = line.strip()
                 if len(text) > 160:
                     continue
-                if re.search(r"(今日|今天).{0,12}(已经|已)(完成)?(签到|打卡)|"
+                if re.search(r"(今日|今天|本轮).{0,12}(已经|已)(完成)?(签到|打卡)|"
                              r"(已经|已)(签到|打卡)|already.{0,20}(checked|signed|claim)|"
                              r"(checked|signed)\s+in.{0,16}already", text, re.IGNORECASE):
                     return "already_done"
